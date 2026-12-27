@@ -131,7 +131,7 @@ function remove(id){
 /* ---------- optional sync with your own Supabase project ---------- */
 const CFG = window.CONFIG || {};
 const configured = !!(CFG.url && CFG.anonKey && !/YOUR-/.test(CFG.url + CFG.anonKey));
-let sb, session, syncing = false, again = false, syncTimer;
+let sb, session, authReady = false, syncing = false, again = false, syncTimer;
 const st = {s: configured ? 'out' : 'off', at: 0, err: ''};
 const softRender = () => { if(!document.activeElement?.matches?.('#sync input')) render() };   // never wipe a half-typed sign-in form
 
@@ -219,7 +219,7 @@ async function initSync(){
   if(!await loadLib() || typeof supabase==='undefined'){ setSt('nolib'); return softRender() }
   sb = supabase.createClient(CFG.url, CFG.anonKey);
   sb.auth.onAuthStateChange((ev, s) => {
-    session = s;
+    session = s; authReady = true;
     setTimeout(() => { if(s) onSignedIn(); else setSt('out'); softRender() }, 0);   // not inside the callback: the library may deadlock
   });
 }
@@ -464,7 +464,7 @@ function render(){
   const ae = document.activeElement, q = app.querySelector('#quick input'), draft = q?.value, inQuick = ae===q;
   const fk = !inQuick && ae && app.contains(ae) ? focusKey(ae) : '';
   try {
-    app.innerHTML = `${st.s==='err'?`<p class="banner">${ic('alert',16)}Could not sync. Your changes are saved on this device. <button class="linkbtn inl" data-sync>Try again</button></p>`:''}${header()}${VIEWS[tab]()}${navBar()}`;
+    app.innerHTML = `${configured && authReady && !session && st.s!=='nolib' && tab!=='Routine'?`<p class="banner signin">${ic('alert',16)}<span>Not signed in. Your plans are only on this device.</span> <button class="linkbtn inl" data-signin>Sign in to sync</button></p>`:''}${st.s==='err'?`<p class="banner">${ic('alert',16)}Could not sync. Your changes are saved on this device. <button class="linkbtn inl" data-sync>Try again</button></p>`:''}${header()}${VIEWS[tab]()}${navBar()}`;
   } catch(e) {
     console.error(e);
     return fatal('Something went wrong', e.message, 'data-reload', 'Reload');
@@ -555,6 +555,7 @@ app.addEventListener('click', e => {
     a.href = url; a.download = `myday-${today()}.json`; a.click(); setTimeout(()=>URL.revokeObjectURL(url), 1000);
   }
   if('restore' in d) document.getElementById('restore').click();
+  if('signin' in d){ tab='Routine'; scrollTo(0,0); render(); app.querySelector('#sync input[name=email]')?.focus() }
   if('sync' in d) sync();
   if('syncOut' in d && sb) sb.auth.signOut();
   if('install' in d && installEv){ installEv.prompt(); installEv = null; render() }
