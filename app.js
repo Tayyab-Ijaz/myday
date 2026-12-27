@@ -1,8 +1,7 @@
-/* My Day: vanilla JS + Supabase. No build step. */
-const CFG = window.CONFIG || {};
+/* My Day: vanilla JS, no build step, no server. Data stays in this browser. */
 const app = document.getElementById('app'), dlg = document.getElementById('dlg');
-let sb, items = [], tab = 'Today', day = iso(new Date()), month = day.slice(0, 7), user;
-let have = false, fresh = false, stale = false, skip = 0, installEv, toastTimer;
+let items = [], tab = 'Today', day = iso(new Date()), month = day.slice(0, 7);
+let skip = 0, installEv, toastTimer;
 const openFolds = new Set();
 
 /* ---------- small helpers ---------- */
@@ -24,7 +23,6 @@ const rel = d => d===today() ? 'Today' : d===addDays(today(),1) ? 'Tomorrow' : d
 const fmtTime = t => t ? new Date(2000,0,1,...t.split(':').map(Number)).toLocaleTimeString(undefined,{hour:'numeric',minute:'2-digit'}) : '';
 const monthName = m => new Date(m+'-01T12:00').toLocaleDateString(undefined,{month:'long',year:'numeric'});
 const hello = () => { const h=new Date().getHours(); return h<12 ? 'Good morning' : h<18 ? 'Good afternoon' : 'Good evening' };
-const errText = e => !navigator.onLine ? "You're offline" : (e?.message || String(e));
 
 const ICONS = {
   today:'<rect x="3" y="4.5" width="18" height="16" rx="3.5"/><path d="M3 9.5h18M8 3v3M16 3v3"/><path d="m9 15 2 2 4-4"/>',
@@ -62,7 +60,7 @@ const KINDS = {
   payment: {title:'Client payments', f:[F('title','For'),client,F('amount','Amount','number'),cur,F('date','Due','date'),F('status','Status','select',['Pending','Received'])]},
   bill:    {title:'Payments to make', f:[F('title','Pay to / for'),F('amount','Amount','number'),cur,F('date','Due','date'),F('repeat','Repeat','select',['Once','Monthly']),F('status','Status','select',['Unpaid','Paid'])]},
   expense: {title:'Expenses', f:[F('title','Spent on'),F('amount','Amount','number'),cur,F('date','Date','date'),F('type','Type','select',['Household','Personal'])]},
-  habit:   {title:'Habits', f:[F('title','Habit'),F('group','Type','select',['Habit','Self care','Learning'])]},
+  habit:   {title:'Habits', f:[F('title','Habit'),F('group','Type','select',['Worship','Habit','Self care','Learning'])]},
   learn:   {title:'Self learning', f:[F('title','Skill or topic'),F('step','Next small step'),F('status','Status','select',['To learn','Learning','Done'])]},
   goal:    {title:'Savings goals', f:[F('title','Goal'),F('target','Target','number'),F('saved','Saved so far','number'),cur]}
 };
@@ -72,55 +70,26 @@ const FIN = {revision:'Sent', payment:'Received', bill:'Paid', learn:'Done'};
 const isDone = o => o.kind==='task' ? !!o.done : !!FIN[o.kind] && o.status===FIN[o.kind];
 
 /* ---------- saving and loading ---------- */
-const cacheKey = () => 'myday:items:' + user.id;
-const cacheWrite = () => { try { localStorage.setItem(cacheKey(), JSON.stringify(items)) } catch {} };
-const cacheRead = () => { try { return JSON.parse(localStorage.getItem(cacheKey())) } catch { return null } };
-const cacheClear = () => { try { Object.keys(localStorage).filter(k => k.startsWith('myday:')).forEach(k => localStorage.removeItem(k)) } catch {} };
+const KEY = 'myday:items';
+const read = () => { try { const a = JSON.parse(localStorage.getItem(KEY)); return Array.isArray(a) ? a : [] } catch { return [] } };
+const write = () => { try { localStorage.setItem(KEY, JSON.stringify(items)); return true } catch { return false } };
+const FULL = "Not saved: this browser's storage is full or blocked.";
 
-async function load(){
-  const data = [];
-  try {
-    for(let from=0;;from+=1000){
-      const r = await sb.from('items').select('id,kind,data').order('id').range(from,from+999);
-      if(r.error) throw r.error;
-      data.push(...r.data); if(r.data.length<1000) break;
-    }
-  } catch(e) {
-    if(!have) return fatal("Can't reach your data", errText(e), 'data-retry', 'Try again');   // first visit, nothing saved yet
-    if(fresh) return toast('Could not refresh: '+errText(e), true);                            // was fine a moment ago
-    stale = true; return render();                                                             // showing the saved copy
-  }
-  items = data.map(r => ({...r.data, id:r.id, kind:r.kind}));
-  have = fresh = true; stale = false; cacheWrite(); render();
-}
-
-// Supabase query builders can be awaited but have no .catch(); this turns a network failure into {error} instead of a throw.
-const run = q => Promise.resolve(q).catch(error => ({error}));
-
-// Optimistic: the screen updates at once, the server catches up, and a failure rolls back with a message.
-async function saveMany(list){
+// Everything lives in this browser. A failed write is undone so the screen never shows something that was not kept.
+function saveMany(list){
   if(!list.length) return true;
-  const before = list.map(o => get(o.id));
-  list.forEach(o => { const i = items.findIndex(x=>x.id===o.id); i<0 ? items.push(o) : items[i]=o });
-  render();
-  for(let n=0; n<list.length; n+=200){
-    const rows = list.slice(n,n+200).map(({id,kind,...data}) => ({user_id:user.id,id,kind,data}));
-    const {error} = await run(sb.from('items').upsert(rows,{onConflict:'user_id,id'}));
-    if(error){
-      list.forEach((o,k) => { items = items.filter(x=>x.id!==o.id); if(before[k]) items.push(before[k]) });
-      toast('Not saved: '+errText(error), true); render();
-      if(n) load();
-      return false;
-    }
-  }
-  cacheWrite(); return true;
+  const before = items, next = items.slice();
+  list.forEach(o => { const i = next.findIndex(x=>x.id===o.id); i<0 ? next.push(o) : next[i]=o });
+  items = next;
+  const ok = write();
+  if(!ok){ items = before; toast(FULL, true) }
+  render(); return ok;
 }
 const save = o => saveMany([o]);
-async function remove(id){
-  const was = get(id); items = items.filter(i=>i.id!==id); render();
-  const {error} = await run(sb.from('items').delete().eq('id',id));
-  if(error){ if(was) items.push(was); toast('Not deleted: '+errText(error), true); return render() }
-  cacheWrite();
+function remove(id){
+  const before = items; items = items.filter(i=>i.id!==id);
+  if(!write()){ items = before; toast(FULL, true) }
+  render();
 }
 
 /* ---------- timetable ---------- */
@@ -237,6 +206,13 @@ function review(){
     ${stuck.length?`<div class="head"><h2>Stuck: split, schedule or delete</h2></div><div class="list">${stuck.map(x=>taskRow(x)).join('')}</div>`:''}`;
 }
 
+/* ---------- default habits (added once, on first run; edit or delete freely) ---------- */
+const DEFAULTS = [
+  ['Fajr prayer','Worship'],['Dhuhr prayer','Worship'],['Asr prayer','Worship'],['Maghrib prayer','Worship'],['Isha prayer','Worship'],
+  ['Read Quran (at least one page)','Worship'],['Morning adhkar','Worship'],['Evening adhkar','Worship'],['Duha prayer','Worship'],['Give sadaqah, even something small','Worship'],
+  ['Walk 20 minutes','Self care'],['Sleep on time','Self care'],['Read 10 pages','Learning']
+].map(([title,group],i) => ({id:'default-'+i, kind:'habit', title, group, days:[]}));
+
 /* ---------- grow ---------- */
 const IDEAS = ['Walk outside for 15 minutes, no phone','Call or message an old friend','Teach someone one thing you learned','Read 5 pages of a non-work book','Clear one small corner of your desk','Stretch for 5 minutes and drink water','Write down three things that went well','Cook or try something new','Sketch an idea just for fun','Spend 30 minutes with family, phones away','Message one old client to say hello','Try one new tool for 20 minutes'];
 const idea = () => IDEAS[(Math.floor(new Date(today())/864e5)+skip)%IDEAS.length];
@@ -250,7 +226,7 @@ function habitRow(h){
   <button class="icon" data-edit="${h.id}" aria-label="Edit ${esc(h.title)}">${ic('edit')}</button></div>`;
 }
 const habits = group => { const l = of('habit').filter(h=>h.group===group); return l.length ? `<div class="head"><h2>${group}</h2></div><div class="list">${l.map(habitRow).join('')}</div>` : '' };
-const allHabits = () => ['Habit','Self care','Learning'].map(habits).join('');
+const allHabits = () => ['Worship','Habit','Self care','Learning'].map(habits).join('');
 
 /* ---------- tabs ---------- */
 const VIEWS = {
@@ -288,16 +264,16 @@ const VIEWS = {
     return `<section class="now idea"><div class="nowtop"><span class="live">Try today</span></div><h2>${esc(idea())}</h2>
       <div class="btns"><button class="main" data-idea>Add to tasks</button><button class="ghostw" data-another>Another one</button></div></section>
     <div class="head"><h2>Daily checks for ${esc(rel(day))}</h2><button class="pill" data-add="habit">${ic('plus',16)}Add habit</button></div>
-    ${allHabits() || `<div class="empty"><p>No habits yet.</p><button class="main" data-starter>Add starter habits</button></div>`}
+    ${allHabits() || `<div class="empty"><p>No habits yet.</p><button class="main" data-starter>Add default habits</button></div>`}
     ${section('learn')}`;
   },
   Routine(){
     return section('routine') + `<p class="note">Changes apply to days you have not edited or ticked yet.</p>
     <div class="head"><h2>Your data</h2></div>
-    <div class="card account"><p>Signed in as <strong>${esc(user.email)}</strong>. Your data is stored in your own Supabase project.</p>
+    <div class="card account"><p>Your plans are saved only in this browser, on this device. There is no account and no server. Download a backup now and then, because clearing your browser data erases them.</p>
       <div class="btns"><button data-backup>${ic('download',18)}Download backup</button><button data-restore>${ic('upload',18)}Restore backup</button>
       <input type="file" id="restore" accept="application/json,.json" hidden>
-      ${installEv?'<button data-install>Install app</button>':''}<button class="danger" data-out>${ic('out',18)}Sign out</button></div></div>`;
+      ${installEv?'<button data-install>Install app</button>':''}</div></div>`;
   }
 };
 const SUB = {Work:'Review, revisions and tasks', Clients:'', Money:'', Grow:'Small steps, every day', Routine:'The day that repeats'};
@@ -313,7 +289,7 @@ function header(){
   const step = tab==='Money' ? `<div class="stepper"><button class="icon" data-month="-1" aria-label="Previous month">${ic('left')}</button><span>${monthName(month)}</span><button class="icon" data-month="1" aria-label="Next month">${ic('right')}</button></div>` : '';
   return `<header class="top"><div>${sub?`<p class="eyebrow">${sub}</p>`:''}<h1>${tab}</h1></div>${step}</header>`;
 }
-const navBar = () => `<nav aria-label="Main"><div class="tabs">${Object.keys(VIEWS).map(t=>`<button data-tab="${t}" class="${t===tab?'on':''}" ${t===tab?'aria-current="page"':''}>${ic(t.toLowerCase(),22)}<span>${t}</span></button>`).join('')}</div></nav>`;
+const navBar = () => `<nav aria-label="Main"><div class="brand"><img src="icon.svg" alt="" width="36" height="36"><b>My Day</b></div><div class="tabs">${Object.keys(VIEWS).map(t=>`<button data-tab="${t}" class="${t===tab?'on':''}" ${t===tab?'aria-current="page"':''}>${ic(t.toLowerCase(),22)}<span>${t}</span></button>`).join('')}</div></nav>`;
 
 // Bars and the timeline get their sizes from data attributes (keeps the strict style policy happy).
 function paint(){
@@ -324,11 +300,11 @@ const focusKey = el => { const k = Object.keys(el.dataset||{})[0];
   return k ? `[data-${k.replace(/[A-Z]/g,c=>'-'+c.toLowerCase())}="${CSS.escape(el.dataset[k])}"]` : el.id ? '#'+CSS.escape(el.id) : '' };
 
 function render(){
-  if(!user || dlg.open) return;
+  if(dlg.open) return;
   const ae = document.activeElement, q = app.querySelector('#quick input'), draft = q?.value, inQuick = ae===q;
   const fk = !inQuick && ae && app.contains(ae) ? focusKey(ae) : '';
   try {
-    app.innerHTML = `${stale?`<p class="banner">${ic('alert',16)}Offline. Showing your last saved copy; changes can't be saved.</p>`:''}${header()}${VIEWS[tab]()}${navBar()}`;
+    app.innerHTML = `${header()}${VIEWS[tab]()}${navBar()}`;
   } catch(e) {
     console.error(e);
     return fatal('Something went wrong', e.message, 'data-reload', 'Reload');
@@ -396,8 +372,7 @@ app.addEventListener('click', e => {
   if(d.month){month=addMonths(month,+d.month); render()}
   if('another' in d){skip++; render()}
   if('idea' in d){ save({id:'idea-'+today()+'-'+skip, kind:'task', title:idea(), priority:'Low', date:today()}); toast('Added to today\'s tasks.') }
-  if('starter' in d) saveMany([['Walk','Self care'],['Reading','Learning'],['Save 10% of income','Habit'],['No phone scrolling after 10 pm','Self care'],['Sleep on time','Self care'],['Learn something for 30 minutes','Learning']]
-    .map(([title,group],i)=>({id:'starter-'+i, kind:'habit', title, group, days:[]})));
+  if('starter' in d) saveMany(DEFAULTS);
   if(d.finish) save({...get(d.finish),done:true,doneOn:today()});
   if(d.up) move(d.up,-1);
   if(d.down) move(d.down,1);
@@ -415,14 +390,12 @@ app.addEventListener('click', e => {
     form(KINDS.routine.f, old || {id:uid(),done:false}, n=>saveDay([...b.filter(x=>x.id!==n.id), n]),
       old && (()=>saveDay(b.filter(x=>x.id!==old.id))), old ? 'Edit timetable block' : 'New timetable block');
   }
-  if('out' in d) sb.auth.signOut();
   if('backup' in d){
     const url = URL.createObjectURL(new Blob([JSON.stringify(items,null,2)],{type:'application/json'})), a = document.createElement('a');
     a.href = url; a.download = `myday-${today()}.json`; a.click(); setTimeout(()=>URL.revokeObjectURL(url), 1000);
   }
   if('restore' in d) document.getElementById('restore').click();
   if('install' in d && installEv){ installEv.prompt(); installEv = null; render() }
-  if('retry' in d){ app.innerHTML = '<div class="boot"><i></i><i></i><i></i></div>'; load() }
   if('reload' in d) location.reload();
 });
 app.addEventListener('change', e => {
@@ -444,55 +417,16 @@ app.addEventListener('submit', e => {
   save({id:uid(), kind:'task', title, priority, date:day});
 });
 
-/* ---------- sign in, setup, start ---------- */
-function login(){
-  user = null;
-  app.innerHTML = `<form class="login card"><img class="logo" src="icon.svg" alt="" width="56" height="56"><h1>My Day</h1><p class="sub">Plan the day. Keep the work moving.</p>
-    <label><span>Email</span><input type="email" name="email" autocomplete="email" required></label>
-    <label><span>Password</span><input type="password" name="password" minlength="8" autocomplete="current-password" required></label>
-    <p class="msg" role="alert"></p>
-    <button class="main wide" value="signInWithPassword">Sign in</button><button class="linkbtn" value="signUp">Create account</button></form>`;
-  const f = app.querySelector('form'), msg = f.querySelector('.msg');
-  f.onsubmit = async e => {
-    e.preventDefault();
-    const btns = f.querySelectorAll('button'); btns.forEach(b => b.disabled = true);
-    msg.className = 'msg'; msg.textContent = '';
-    const {data,error} = await sb.auth[e.submitter?.value || 'signInWithPassword'](Object.fromEntries(new FormData(f))).catch(err => ({error:err}));
-    btns.forEach(b => b.disabled = false);
-    if(error) return msg.textContent = errText(error);
-    if(!data.session){ msg.className = 'msg ok'; return msg.textContent = 'Check your email to confirm, then sign in.' }
-    user = data.user; boot();
-  };
-}
-function setup(){
-  app.innerHTML = `<div class="login card"><img class="logo" src="icon.svg" alt="" width="56" height="56"><h1>Almost ready</h1>
-    <p class="sub">Connect My Day to your own Supabase project. It takes about five minutes.</p>
-    <ol class="steps"><li>Create a free project at <a href="https://supabase.com" target="_blank" rel="noopener">supabase.com</a>.</li>
-    <li>In the SQL Editor, run the contents of <code>schema.sql</code>.</li>
-    <li>In Project Settings, then API, copy the Project URL and the <b>anon public</b> key into <code>config.js</code>.</li>
-    <li>Save, push to GitHub, and reload this page.</li></ol></div>`;
-}
-function boot(){
-  const c = cacheRead();
-  if(c){ items = c; have = true; render() } else app.innerHTML = '<div class="boot"><i></i><i></i><i></i></div>';
-  load();
-}
-function start(){
-  if(typeof supabase==='undefined') return fatal('Could not load', 'The Supabase library did not load. Check your connection and try again.', 'data-reload', 'Reload');
-  sb = supabase.createClient(CFG.url, CFG.anonKey);
-  sb.auth.onAuthStateChange((ev, session) => {
-    if(ev==='SIGNED_OUT'){ items = []; have = stale = false; cacheClear(); login() }
-    else if(session?.user && user) user = session.user;
-  });
-  sb.auth.getSession().then(({data}) => { user = data.session?.user; user ? boot() : login() }).catch(login);
-}
+/* ---------- start ---------- */
+items = read();
+try {   // first run only: start with the default habits. Deleting them later never brings them back.
+  if(!localStorage.getItem('myday:seeded')){ localStorage.setItem('myday:seeded','1'); if(!items.length){ items = DEFAULTS.slice(); write() } }
+} catch {}
+render();
+navigator.storage?.persist?.();   // ask the browser not to clear this data when space runs low
 
-setInterval(()=>{ if(tab==='Today' && user && !dlg.open && !document.activeElement?.matches('input,select')) render() }, 60000);
-document.addEventListener('visibilitychange', ()=>{ if(!document.hidden && user && !dlg.open) load() });
-addEventListener('online', ()=>{ if(user) load() });
-addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEv = e; if(user && tab==='Routine') render() });
+addEventListener('storage', e => { if(e.key===KEY && !dlg.open){ items = read(); render() } });   // another tab changed it
+setInterval(()=>{ if(tab==='Today' && !dlg.open && !document.activeElement?.matches('input,select')) render() }, 60000);
+addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEv = e; if(tab==='Routine') render() });
 if('serviceWorker' in navigator && (location.protocol==='https:' || location.hostname==='localhost'))
   addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(()=>{}));
-
-const configured = CFG.url && CFG.anonKey && !/YOUR-/.test(CFG.url + CFG.anonKey);
-configured ? start() : setup();

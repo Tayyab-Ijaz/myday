@@ -165,6 +165,18 @@ nav button:hover{background:var(--bg2)}
 nav button.on{background:var(--deep);color:var(--deep-ink)}
 nav button.on .ic{color:var(--hi)}
 
+/* ---------- sidebar on wide screens ---------- */
+nav .brand{display:none}
+@media(min-width:900px){
+  body{padding-left:248px}
+  main{max-width:780px;padding-bottom:48px}
+  nav{left:0;right:auto;top:0;bottom:0;width:248px;padding:20px 14px;background:var(--card);border-right:1px solid var(--line);pointer-events:auto;display:flex;flex-direction:column;gap:18px}
+  nav .brand{display:flex;align-items:center;gap:10px;padding:4px 10px 8px;font-family:'Bricolage Grotesque',Figtree,system-ui,sans-serif;font-size:1.25rem;letter-spacing:-.01em}
+  nav .brand img{border-radius:10px}
+  nav .tabs{flex-direction:column;gap:4px;max-width:none;margin:0;padding:0;background:none;border:0;border-radius:0;box-shadow:none}
+  nav button{flex:none;flex-direction:row;justify-content:flex-start;gap:12px;min-height:46px;padding:8px 14px;font-size:1rem;border-radius:14px}
+}
+
 /* ---------- dialog ---------- */
 dialog{border:0;padding:0;background:var(--card);color:var(--ink);width:100%;max-width:480px;max-height:92vh;max-height:92dvh;margin:auto auto 0;
   border-radius:24px 24px 0 0;box-shadow:0 -10px 40px -10px rgb(0 0 0/.4);overflow:auto}
