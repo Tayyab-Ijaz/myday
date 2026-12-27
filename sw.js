@@ -1,0 +1,36 @@
+// My Day service worker: opens the app instantly and keeps it working offline.
+// Your data is never cached here, only the app files. Supabase calls always go straight to the network.
+// Bump V when you change this file's strategy; normal file edits are picked up automatically (network first).
+const V = 'myday-v1';
+const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'config.js', 'manifest.json', 'icon.svg', 'icon-192.png', 'icon-512.png', 'apple-touch-icon.png'];
+const STATIC_3P = ['fonts.googleapis.com', 'fonts.gstatic.com', 'cdn.jsdelivr.net'];
+
+self.addEventListener('install', e => e.waitUntil(
+  caches.open(V).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())
+));
+
+self.addEventListener('activate', e => e.waitUntil(
+  caches.keys().then(ks => Promise.all(ks.filter(k => k !== V).map(k => caches.delete(k)))).then(() => self.clients.claim())
+));
+
+const keep = (req, res) => {
+  if (res && (res.ok || res.type === 'opaque')) { const copy = res.clone(); caches.open(V).then(c => c.put(req, copy)); }
+  return res;
+};
+
+// Our own files: ask the network first so a new deploy shows up on the next open; fall back to the saved copy offline.
+const networkFirst = req => fetch(req).then(res => keep(req, res)).catch(() =>
+  caches.match(req, { ignoreSearch: true }).then(hit => hit || (req.mode === 'navigate' ? caches.match('index.html') : Response.error())));
+
+// Fonts and the Supabase library rarely change: serve the saved copy, refresh it quietly in the background.
+const staleWhileRevalidate = req => caches.match(req).then(hit => {
+  const net = fetch(req).then(res => keep(req, res)).catch(() => hit || Response.error());
+  return hit || net;
+});
+
+self.addEventListener('fetch', e => {
+  const req = e.request, url = new URL(req.url);
+  if (req.method !== 'GET') return;
+  if (url.origin === location.origin) return e.respondWith(networkFirst(req));
+  if (STATIC_3P.includes(url.hostname)) return e.respondWith(staleWhileRevalidate(req));
+});

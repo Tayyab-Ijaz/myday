@@ -1,0 +1,10 @@
+# Backups contain your client data. Never commit them.
+myday-*.json
+
+# Tooling and OS noise
+.vercel/
+.env
+.env.*
+node_modules/
+.DS_Store
+Thumbs.db
