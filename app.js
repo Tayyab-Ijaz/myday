@@ -38,7 +38,7 @@ const ICONS = {
   download:'<path d="M12 4v11M7 11l5 5 5-5M5 20h14"/>', upload:'<path d="M12 16V5M7 9l5-5 5 5M5 20h14"/>',
   out:'<path d="M9 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h3M16 8l4 4-4 4M20 12H9"/>',
   bell:'<path d="M6 17V11a6 6 0 0 1 12 0v6l1.5 2h-15L6 17Z"/><path d="M10 21h4"/>',
-  reports:'<path d="M5 20V11M12 20V4M19 20v-6"/>', lock:'<rect x="5" y="10.5" width="14" height="10" rx="3"/><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5"/>'
+  reports:'<path d="M5 20V11M12 20V4M19 20v-6"/>', x:'<path d="M6 6l12 12M18 6 6 18"/>', lock:'<rect x="5" y="10.5" width="14" height="10" rx="3"/><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5"/>'
 };
 const ic = (n, s=20) => `<svg class="ic" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${ICONS[n]}</svg>`;
 const chip = (html, tone='') => `<span class="chip ${tone}">${html}</span>`;
@@ -58,12 +58,13 @@ const clientHalf = F('client','Client','client',0,0,{half:true});
 
 /* ---------- paid work: budget, upfront and the live PKR/USD rate ---------- */
 const C2 = ['PKR','USD'], other = c => c==='USD' ? 'PKR' : 'USD';
-const PAYS = [['','No payment (personal task)'],['unpaid','Not paid yet'],['upfront','Upfront received'],['paid','Paid in full'],['retainer','Covered by a monthly retainer']];
+const PAYS = [['','No payment (personal task)'],['unpaid','Not paid yet'],['upfront','Upfront received'],['paid','Paid in full'],['stages','Paid in stages (milestones)'],['retainer','Covered by a monthly retainer']];
 const paidWork = v => !!v.pay && v.pay!=='retainer';   // a retainer client pays monthly, not per task: no budget to ask for
 const payFields = [
   F('pay','Is this paid work?','select',PAYS,0,{wide:true}),
   F('budget','Total budget','number',0,0,{when:paidWork,must:true,min:0}),
   F('bcur','Currency','select',C2,0,{when:paidWork}),
+  {n:'plan',type:'plan',when:v=>v.pay==='stages'},
   F('upfront','Upfront received','number',0,0,{when:v=>v.pay==='upfront',must:true,min:0}),
   F('ucur','Received in','select',C2,0,{when:v=>v.pay==='upfront'}),
   F('rate','Rate: 1 USD = how many PKR?','number',0,0,{when:v=>v.pay==='upfront' && (v.ucur||'PKR')!==(v.bcur||'PKR'),must:true,min:0}),
@@ -301,19 +302,39 @@ const round2 = n => Math.round(n*100)/100;
 function payInfo(t){
   if(!t.pay || t.pay==='retainer') return null;
   const b = t.bcur || 'PKR', budget = +t.budget || 0, r = +t.rate || liveRate();
-  let got = 0;
+  let got = 0, st = [];
   if(t.pay==='paid') got = budget;
   else if(t.pay==='upfront'){ const uc = t.ucur || 'PKR'; got = toCur(+t.upfront || 0, uc, b, r) }
-  const left = got===null ? null : Math.max(0, budget - got);
-  return {pay:t.pay, b, budget, got, left, rate:r, eq: left===null || !r ? null : toCur(left, b, other(b), r)};
+  else if(t.pay==='stages'){ st = stagesOf(t); got = round2(st.filter(x => x.got).reduce((a,x) => a + x.amt, 0)) }
+  const left = got===null ? null : round2(Math.max(0, budget - got));
+  return {pay:t.pay, b, budget, got, left, rate:r, stages:st, eq: left===null || !r ? null : toCur(left, b, other(b), r)};
 }
+// Paid in stages (milestones): a few instalments, for example upfront, midway, on delivery and on full acceptance.
+// A stage with no amount takes whatever is left of the budget, so "everything on acceptance" is a single empty stage.
+const STAGES = ['Upfront','Midway','On delivery','On full acceptance'];
+function stagesOf(t){
+  const raw = Array.isArray(t.plan) ? t.plan : [], blank = x => x.amount==='' || x.amount==null;
+  const fixed = raw.reduce((a,x) => a + (blank(x) ? 0 : +x.amount || 0), 0), blanks = raw.filter(blank).length;
+  const share = blanks ? Math.max(0, (+t.budget || 0) - fixed) / blanks : 0;
+  return raw.map(x => ({...x, amt: round2(blank(x) ? share : +x.amount || 0)}));
+}
+// Fully paid: either marked so, or every stage has arrived and nothing of the budget is left.
+function settled(t){
+  if(t.pay==='paid') return true;
+  if(t.pay!=='stages') return false;
+  const p = payInfo(t); return !!p && p.budget > 0 && p.stages.length > 0 && p.left === 0;
+}
+// The money that actually arrived in a stage job, one entry per received stage (for Reports and the Money tab).
+const stageMoney = (list, test) => list.filter(t => t.pay==='stages').flatMap(t => stagesOf(t).filter(x => x.got && test(x.on || t.paidOn || '')).map(x => ({currency:t.bcur || 'PKR', amount:x.amt})));
 function payChip(t){
   if(t.pay==='retainer') return chip('Retainer');
   const p = payInfo(t); if(!p) return '';
   const amt = p.budget ? ' · '+money(p.budget, p.b) : '';
-  if(p.pay==='paid') return chip(ic('check',12)+'Paid'+amt, 'good');
+  if(settled(t)) return chip(ic('check',12)+'Paid'+amt, 'good');
   const tone = t.done ? 'bad' : 'hi';   // work is finished but the money is not in
   if(p.pay==='unpaid') return chip(ic('alert',12)+'Not paid'+amt, tone);
+  if(p.pay==='stages'){ const n = p.stages.length, k = p.stages.filter(x => x.got).length;
+    return chip(n ? `${k} of ${n} stages in` + (p.budget ? ' · '+money(p.left, p.b)+' due' : '') : 'No stages yet', tone) }
   return chip('Upfront in'+(p.left!==null && p.budget ? ' · '+money(p.left, p.b)+' due' : ''), tone);
 }
 // Retainer clients pay a fixed amount each month, not per project. Each month gets one "Monthly retainer" payment
@@ -331,12 +352,21 @@ function ensureRetainers(){
   }
   if(out.length) saveMany(out);
 }
-const normPay = o => o.kind!=='task' ? o : {...o, paidOn: o.pay==='paid' ? (o.paidOn || today()) : ''};
+const normPay = o => o.kind!=='task' ? o : {...o, paidOn: settled(o) ? (o.paidOn || (o.pay==='stages' ? stagesOf(o).map(x => x.on || '').sort().pop() : '') || today()) : ''};
 function paySummary(v){
   const p = payInfo(v); if(!p) return '';
   if(!p.budget) return '<p class="hint">Enter the total budget to see what is due on completion.</p>';
   const uc = v.ucur || 'PKR', row = (k, val, cls='') => `<div class="${cls}"><span>${k}</span><b>${val}</b></div>`;
   let h = row('Total budget', money(p.budget, p.b));
+  if(v.pay==='stages'){
+    p.stages.forEach(x => h += row(esc(x.label || 'Stage') + (x.got ? ' · received' : ' · waiting'), money(x.amt, p.b)));
+    const alloc = round2(p.stages.reduce((a,x) => a + x.amt, 0));
+    h += row('Received so far', money(p.got, p.b)) + row('Still to receive', money(p.left, p.b) + (p.eq!==null ? ` ≈ ${money(p.eq, other(p.b))}` : ''), 'due');
+    if(!p.stages.length) h += '<p class="hint">Add the stages this job is paid in. For example only “On full acceptance” if nothing is paid before that.</p>';
+    else if(alloc > p.budget + .005) h += `<p class="hint">The stages add up to ${money(alloc, p.b)}, which is more than the budget.</p>`;
+    else if(alloc < p.budget - .005) h += `<p class="hint">${money(round2(p.budget - alloc), p.b)} of the budget is not in any stage yet.</p>`;
+    return h;
+  }
   if(v.pay==='upfront') h += row('Upfront received', money(+v.upfront||0, uc) + (uc!==p.b && p.got!==null ? ` ≈ ${money(p.got, p.b)}` : ''));
   h += v.pay==='paid' ? row('Due on completion', 'Nothing, paid in full', 'due')
     : row('Due on completion', p.left===null ? 'Enter the rate above' : money(p.left, p.b) + (p.eq!==null ? ` ≈ ${money(p.eq, other(p.b))}` : ''), 'due');
@@ -383,7 +413,7 @@ function tally(list){ const t={}; list.forEach(x=>t[x.currency||'']=(t[x.currenc
 const stat = (label, list) => `<div class="stat"><span>${label}</span>${tally(list).map(([c,v])=>`<strong class="${v<0?'neg':''}">${esc(c)} ${v.toLocaleString()}</strong>`).join('') || '<strong>0</strong>'}</div>`;
 const jobAmounts = (list, k) => list.map(t => { const p = payInfo(t); return {currency:p.b, amount: round2(p[k] ?? p.budget)} });
 function jobs(){
-  const all = of('task').filter(t=>t.pay && t.pay!=='retainer'), open = all.filter(t=>t.pay!=='paid').sort((a,b)=>(a.date||'').localeCompare(b.date||'')), paid = all.filter(t=>t.pay==='paid').sort((a,b)=>(b.paidOn||'').localeCompare(a.paidOn||''));
+  const all = of('task').filter(t=>t.pay && t.pay!=='retainer'), open = all.filter(t=>!settled(t)).sort((a,b)=>(a.date||'').localeCompare(b.date||'')), paid = all.filter(settled).sort((a,b)=>(b.paidOn||'').localeCompare(a.paidOn||''));
   if(!all.length) return `<div class="head"><h2>Paid work</h2></div><div class="list"><div class="empty">Add a task and choose “Is this paid work?” to track budgets and payments here.</div></div>`;
   return `<div class="head"><h2>Paid work</h2></div><div class="list">${open.map(row).join('') || '<div class="empty">Everything is paid.</div>'}</div>
     ${paid.length?`<details class="fold" data-fold="jobs-paid" ${openFolds.has('jobs-paid')?'open':''}><summary>Paid (${paid.length})</summary><div class="list">${paid.map(row).join('')}</div></details>`:''}`;
@@ -539,9 +569,9 @@ function reportView(){
   const hs = habitStats(P), hGot = hs.reduce((s,x)=>s+x.got,0), hPoss = hs.reduce((s,x)=>s+x.poss,0);
   const dayItems = of('day').filter(x => inP(x.id.slice(4))), bl = dayItems.flatMap(x => x.blocks||[]);
   const got = of('payment').filter(x => x.status==='Received' && inP(x.doneOn||x.date));
-  const jobsPaid = T.filter(t => t.pay==='paid' && inP(t.paidOn));
+  const jobsPaid = T.filter(t => t.pay==='paid' && inP(t.paidOn)), stagesIn = stageMoney(T, inP);
   const bills = of('bill').filter(x => x.status==='Paid' && inP(x.doneOn||x.date)), exp = of('expense').filter(x => inP(x.date));
-  const net = [...got, ...jobAmounts(jobsPaid,'budget'), ...[...bills, ...exp].map(x=>({...x, amount:-x.amount}))];
+  const net = [...got, ...jobAmounts(jobsPaid,'budget'), ...stagesIn, ...[...bills, ...exp].map(x=>({...x, amount:-x.amount}))];
   const pc = (a,b) => b ? Math.round(a/b*100)+'%' : 'none';
   const tile = (l,v,s='') => `<div class="stat"><span>${l}</span><strong>${v}</strong>${s?`<small>${s}</small>`:''}</div>`;
   const sent = of('revision').filter(r => r.status==='Sent' && inP(r.doneOn||r.date)).length;
@@ -555,7 +585,7 @@ function reportView(){
   ${hs.length ? `<div class="list">${hs.sort((x,y)=>y.pct-x.pct).map(x=>`<div class="row"><div class="t"><span class="ttl">${esc(x.h.title)}</span>
     <small class="meta"><span>${x.got} of ${x.poss} days${x.best>1?' · best run '+x.best:''}</span></small><div class="bar" role="img" aria-label="${x.pct}%"><i data-w="${x.pct}"></i></div></div><span class="pct">${x.pct}%</span></div>`).join('')}</div>` : ''}
   <div class="head"><h2>Money</h2></div>
-  <div class="stats">${stat('Received from clients', got)}${stat('Jobs paid', jobAmounts(jobsPaid,'budget'))}${stat('Bills paid', bills)}${stat('Spent', exp)}</div>
+  <div class="stats">${stat('Received from clients', got)}${stat('Jobs paid', [...jobAmounts(jobsPaid,'budget'), ...stagesIn])}${stat('Bills paid', bills)}${stat('Spent', exp)}</div>
   <div class="stats one">${stat('Net: received and jobs paid, minus bills and spending', net)}</div>
   <p class="note">Weeks run Monday to Sunday. Habit percentages count from the day each habit was added.</p>`;
 }
@@ -590,7 +620,7 @@ const VIEWS = {
     <div class="head"><h2>Open balances</h2></div>
     <div class="stats">${stat('Clients owe you', of('payment').filter(x=>x.status!=='Received'))}${stat('You still have to pay', of('bill').filter(x=>x.status!=='Paid'))}
     ${retainerClients().length ? stat('Monthly retainers', retainerClients().map(c => ({currency:c.rcur||'PKR', amount:+c.retainer}))) : ''}
-    ${stat('Jobs still to be paid', jobAmounts(of('task').filter(t=>t.pay && t.pay!=='paid' && t.pay!=='retainer'), 'left'))}${stat('Jobs paid in '+monthName(m), jobAmounts(of('task').filter(t=>t.pay==='paid' && (t.paidOn||'').startsWith(m)), 'budget'))}</div>
+    ${stat('Jobs still to be paid', jobAmounts(of('task').filter(t=>t.pay && t.pay!=='retainer' && !settled(t)), 'left'))}${stat('Jobs paid in '+monthName(m), [...jobAmounts(of('task').filter(t=>t.pay==='paid' && (t.paidOn||'').startsWith(m)), 'budget'), ...stageMoney(of('task'), d => d.startsWith(m))])}</div>
     ${jobs()}
     ${section('payment', of('payment').filter(x=>x.status!=='Received' || inM(x)))}${section('bill', of('bill').filter(x=>x.status!=='Paid' || inM(x)))}
     ${section('expense', exp, 'Expenses in '+monthName(m))}${section('goal')}`;
@@ -671,6 +701,7 @@ function form(fields, o, onSave, onDelete, title){
   const vis = (f, v) => !f.when || f.when(v);
   dlg.innerHTML = `<form method="dialog" aria-labelledby="dlgt"><h3 id="dlgt">${esc(title)}</h3><div class="fields">${fields.map(f=>{
     if(f.type==='sum') return `<div class="paysum" data-f="${f.n}" aria-live="polite"></div>`;
+    if(f.type==='plan') return `<div class="plan" data-f="${f.n}"></div>`;
     const v = o[f.n] ?? '';
     const sel = opts => `<select name="${f.n}">${opts.map(([val,l])=>`<option value="${esc(val)}" ${val===v?'selected':''}>${esc(l)}</option>`).join('')}</select>`;
     const el = f.type==='select' ? sel(f.opts.map(x=>Array.isArray(x)?x:[x,x]))
@@ -681,7 +712,31 @@ function form(fields, o, onSave, onDelete, title){
     <div class="actions"><button class="main" value="ok">Save</button><button value="x" formnovalidate>Cancel</button>${onDelete?'<button class="danger" value="del" formnovalidate>Delete</button>':''}</div></form>`;
   const fe = dlg.querySelector('form');
   let lastSum = '';
-  const read = () => { const v = {...o}; [...fe.elements].forEach(x => { if(x.name) v[x.name] = x.value }); return v };
+  let plan = Array.isArray(o.plan) ? o.plan.map(x => ({...x})) : [];   // payment stages being edited
+  const hasPlan = fields.some(f => f.type==='plan');
+  const read = () => { const v = {...o}; [...fe.elements].forEach(x => { if(x.name) v[x.name] = x.value }); if(hasPlan) v.plan = plan; return v };
+  const planBox = fe.querySelector('.plan');
+  const drawPlan = () => {
+    planBox.innerHTML = `<span class="lbl">Payment stages</span>${plan.map((x,i) => `<div class="stage"><input data-i="${i}" data-k="label" list="stagelist" placeholder="Stage name" aria-label="Stage name" value="${esc(x.label||'')}">
+      <input data-i="${i}" data-k="amount" type="number" step="any" min="0" inputmode="decimal" placeholder="The rest" aria-label="Stage amount" value="${esc(x.amount ?? '')}">
+      <label class="chk2"><input type="checkbox" data-i="${i}" data-k="got" ${x.got?'checked':''}> Received</label>
+      <button type="button" class="icon" data-rm="${i}" aria-label="Remove stage">${ic('x',18)}</button></div>`).join('')}
+      <datalist id="stagelist">${STAGES.map(s => `<option value="${s}">`).join('')}</datalist>
+      <div class="addstage">${[...STAGES,'Other'].map(s => `<button type="button" class="pill sm" data-stage="${s}">${ic('plus',14)}${s}</button>`).join('')}</div>
+      <p class="hint">A stage with no amount takes whatever is left of the budget. A job with no upfront is just one stage, “On full acceptance”.</p>`;
+  };
+  if(planBox){
+    drawPlan();
+    planBox.addEventListener('input', e => { const i = e.target.dataset.i, k = e.target.dataset.k; if(i===undefined || !plan[i] || e.target.type==='checkbox') return; plan[i][k] = e.target.value });
+    planBox.addEventListener('change', e => { const i = e.target.dataset.i; if(i!==undefined && plan[i] && e.target.type==='checkbox'){ plan[i].got = e.target.checked; plan[i].on = e.target.checked ? today() : '' } });
+    planBox.addEventListener('click', e => {
+      const add = e.target.closest('[data-stage]'), rm = e.target.closest('[data-rm]');
+      if(add){ const label = add.dataset.stage==='Other' ? '' : add.dataset.stage, rank = x => { const k = STAGES.indexOf(x.label); return k<0 ? 1.5 : k };
+        plan.push({id:uid(), label, amount:'', got:false, on:''}); plan = plan.map((x,i) => [x,i]).sort((a,b) => rank(a[0])-rank(b[0]) || a[1]-b[1]).map(a => a[0]);
+        drawPlan(); refresh(); if(!label) planBox.querySelector('[data-k="label"][data-i="'+plan.findIndex(x => !x.label)+'"]')?.focus() }
+      else if(rm){ plan.splice(+rm.dataset.rm, 1); drawPlan(); refresh() }
+    });
+  }
   // Show only the fields that apply to the answers so far, and keep the "due on completion" summary current.
   const refresh = () => {
     const v = read();
@@ -716,7 +771,8 @@ dlg.addEventListener('click', e => { if(e.target===dlg) dlg.close() });
 const editItem = id => { const o = get(id); if(o) form(KINDS[o.kind].f, o, n => save(normPay(n)), () => remove(o.id), 'Edit '+ONE[o.kind]) };
 // When a paid job is ticked off, ask the one question that matters: has the rest been paid?
 function askPaid(t){
-  const p = payInfo(t); if(!p || t.pay==='paid') return;
+  const p = payInfo(t); if(!p || settled(t)) return;
+  if(p.pay==='stages' && p.stages.some(x => !x.got)) return askStages(t, p);
   const due = p.budget ? `Still due on completion: <b>${money(p.left ?? p.budget, p.b)}</b>${p.eq!==null ? ` (≈ ${money(p.eq, other(p.b))})` : ''}.` : 'No budget was entered for this job.';
   dlg.innerHTML = `<form method="dialog" aria-labelledby="dlgt"><h3 id="dlgt">Was “${esc(t.title)}” paid?</h3><p class="ask">${due}</p>
     <div class="actions"><button class="main" value="paid">Yes, paid in full</button><button value="later">Not yet</button><button value="edit">Edit payment</button></div></form>`;
@@ -724,6 +780,25 @@ function askPaid(t){
   dlg.onclose = () => {
     const v = dlg.returnValue, cur = get(t.id);
     if(v==='paid' && cur) save(normPay({...cur, pay:'paid'}));
+    else if(v==='edit') editItem(t.id);
+    else render();
+  };
+  dlg.showModal();
+}
+// A job paid in stages: delivering it usually releases one or more stages, so ask which ones arrived.
+function askStages(t, p){
+  const open = p.stages.filter(x => !x.got);
+  dlg.innerHTML = `<form method="dialog" aria-labelledby="dlgt"><h3 id="dlgt">Which payments came in for “${esc(t.title)}”?</h3>
+    <p class="ask">Still due: <b>${money(p.left, p.b)}</b>${p.eq!==null ? ` (≈ ${money(p.eq, other(p.b))})` : ''}. Tick what you have received.</p>
+    <div class="stagepick">${open.map(x => `<label class="chk2"><input type="checkbox" value="${esc(x.id)}"> ${esc(x.label || 'Stage')} · ${money(x.amt, p.b)}</label>`).join('')}</div>
+    <div class="actions"><button class="main" value="save">Save</button><button value="later">Not yet</button><button value="edit">Edit payment</button></div></form>`;
+  dlg.returnValue = '';
+  dlg.onclose = () => {
+    const v = dlg.returnValue, cur = get(t.id);
+    if(v==='save' && cur){
+      const ids = new Set([...dlg.querySelectorAll('.stagepick input:checked')].map(x => x.value));
+      save(normPay({...cur, plan:(cur.plan||[]).map(x => ids.has(x.id) ? {...x, got:true, on:today()} : x)}));
+    }
     else if(v==='edit') editItem(t.id);
     else render();
   };
@@ -976,7 +1051,7 @@ function buildReminders({now=Date.now(), from=now-10*6e4, days=7}={}){
     }
   }
   if(R.money) for(const t of of('task')){   // finished but not fully paid: ask again, daily for a week, then weekly
-    if(!t.done || !t.pay || t.pay==='paid' || t.pay==='retainer') continue;
+    if(!t.done || !t.pay || settled(t) || t.pay==='retainer') continue;
     const p = payInfo(t);
     for(const d of dates){ const n = daysBetween(t.doneOn || t0, d);
       if(n >= 1 && (n <= 7 || n % 7 === 0)) add(`pay-${t.id}-${d}`, atMs(d,'11:00'), `Waiting for payment: ${t.title}`, p.budget ? `${money(p.left ?? p.budget, p.b)} still due` : '', 'Money') }

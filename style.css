@@ -259,3 +259,12 @@ dialog input,dialog select,dialog textarea,.login input{width:100%}
 .mv .icon{width:34px;min-height:28px;border-radius:8px}
 .row select{max-width:100px}.quick .warn{padding:0 10px}}
 @media(prefers-reduced-motion:reduce){*,::before,::after{animation:none!important;transition:none!important}}
+
+/* ---------- payment stages (milestones) ---------- */
+.plan{grid-column:1/-1;display:grid;gap:8px}
+.plan .lbl{font-size:.8rem;font-weight:700;color:var(--mute)}
+.stage{display:grid;grid-template-columns:1fr 7.5rem;gap:6px 8px;align-items:center;padding:10px;background:var(--bg2);border:1px solid var(--line);border-radius:14px}
+.stage .chk2{grid-column:1}.stage .icon{grid-column:2;justify-self:end}
+.addstage{display:flex;flex-wrap:wrap;gap:6px}
+.stagepick{display:grid;gap:4px;margin-bottom:14px}
+.stagepick .chk2,.stage .chk2{min-height:36px}
