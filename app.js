@@ -457,6 +457,22 @@ function flowChart(bk, from, to, title){
     <p class="axis">Tallest bar ${f(max)}. Hover or tap a bar for the exact figures.</p>
     <details class="fold"><summary>Show as a table</summary><table class="tbl"><thead><tr><th>${rep.range==='year'||bk.length<=12?'Month':'Day'}</th><th>In</th><th>Out</th></tr></thead><tbody>${rows.filter(r => r.i||r.o).map(r => `<tr><td>${esc(r.b.name)}</td><td>${f(r.i)}</td><td>${f(r.o)}</td></tr>`).join('')}</tbody></table></details></div>`;
 }
+// Project deadlines on a timeline: a line for today, a bar from today to each unfinished paid job's due date (red when late, orange when close).
+function deadlineChart(){
+  const t0 = today(), list = of('task').filter(t => t.pay && t.pay!=='retainer' && !t.done && t.date).map(t => ({t, n:daysBetween(t0, t.date)})).sort((a,b) => a.n-b.n);
+  if(!list.length) return '';
+  const lo = Math.min(0, ...list.map(x => x.n)), hi = Math.max(7, ...list.map(x => x.n)), span = hi-lo, at = n => ((n-lo)/span*100).toFixed(2);
+  const words = n => n===0 ? 'Due today' : n===1 ? 'Due tomorrow' : n>1 ? `Due in ${n} days` : n===-1 ? '1 day late' : `${-n} days late`;
+  const tone = n => n<0 ? 'late' : n<=3 ? 'soon' : 'ok';
+  return `<div class="card chart dl"><h3>Project deadlines</h3>
+    <div class="legend"><span><i class="k bad"></i>Late</span><span><i class="k s2"></i>Within 3 days</span><span><i class="k s1"></i>Later</span></div>
+    <div class="dlg" role="img" aria-label="${esc('Project deadlines: ' + list.map(x => `${x.t.title}, ${words(x.n)}`).join('; '))}">
+    ${list.map(({t, n}) => `<div class="dlr" ${tip(t.title, [['Deadline', fmtDate(t.date)], ['', words(n)], ...(payInfo(t)?.budget ? [['Still due', money(payInfo(t).left ?? payInfo(t).budget, payInfo(t).b)]] : [])])}>
+      <div class="dlh"><span>${esc(t.title)}</span><small class="${tone(n)}">${words(n)}</small></div>
+      <div class="dlt"><i class="${tone(n)}" data-l="${at(Math.min(0,n))}" data-w="${(Math.abs(n)/span*100).toFixed(2)}"></i><u class="${tone(n)}" data-l="${at(n)}"></u></div></div>`).join('')}
+    <span class="dlnow" data-l="${at(0)}"><em>Today</em></span></div>
+    <p class="axis">Each bar runs from today to the deadline. Hover or tap a project for details.</p></div>`;
+}
 // The last 28 days, a week per row: the darker the cell, the more of your habits you did that day.
 function habitHeat(){
   const hs = of('habit'); if(!hs.length) return '';
@@ -598,7 +614,7 @@ function review(){
   const w = iso(new Date(Date.now()-6*864e5)), t = of('task');
   const stuck = sortTasks(t.filter(x=>!x.done && x.moved>=3));
   const last7 = daysIn(addDays(today(), -6), today()), done7 = t.filter(x=>x.done && x.doneOn>=w).length, over = t.filter(x=>!x.done && x.date<today()).length;
-  return `<div class="stats"><div class="stat"><span>Tasks done, last 7 days</span><strong>${done7}</strong></div>
+  return deadlineChart() + `<div class="stats"><div class="stat"><span>Tasks done, last 7 days</span><strong>${done7}</strong></div>
     <div class="stat ${over?'bad':''}"><span>Overdue</span><strong>${over}</strong></div></div>
     <div class="card chart"><h3>Tasks done each day, last 7 days</h3>${done7 ? bars(last7.map(d => t.filter(x => x.done && x.doneOn===d).length), last7.map(d => ({name:fmtDate(d), label:new Date(d+'T12:00').toLocaleDateString(undefined,{weekday:'narrow'})})), 'Tasks done', true) : '<p class="hint">Finish a task and it shows here.</p>'}</div>
     ${stuck.length?`<div class="head"><h2>Stuck: split, schedule or delete</h2></div><div class="list">${stuck.map(x=>taskRow(x)).join('')}</div>`:''}`;
