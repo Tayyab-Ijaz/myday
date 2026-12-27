@@ -24,6 +24,43 @@ How merging works: every change is stamped with the time it was made and the new
 
 Until you fill in `config.js`, the app simply runs on this device only and never contacts Supabase or any CDN.
 
+## Paid work, retainers and the live rate
+
+- On a task, choose **Is this paid work?**: *Not paid yet*, *Upfront received*, *Paid in full*, or *Covered by a monthly retainer*. Paid work asks for the **total budget** and its currency (PKR or USD). With an upfront, enter what you received and in which currency, for example a USD 1,500 job where you received PKR 50,000. The form shows **what is due on completion** in both currencies.
+- The PKR/USD rate is fetched live (mid-market, from ExchangeRate-API, with a fallback) and cached for 6 hours. It is **filled in for you but editable**: type the rate you actually got, and that rate is frozen on the job. Offline, type it by hand.
+- When you tick a paid job as done, it asks **Was it paid?** Unpaid finished jobs stay on the Money tab and nag you daily for a week, then weekly.
+- **Retainer clients** pay a fixed monthly amount, not per project. On the client, enter **Monthly retainer**, its currency and the day of the month it is paid. Each month the app adds one *Monthly retainer* payment for that client (due that day), so it appears under client payments, in reminders and in Reports. Tick it received when it arrives. Tasks for that client use *Covered by a monthly retainer*: no budget, no "Was it paid?" question, no payment nags. Set the client to *Finished* to stop new months; a month you delete is not recreated.
+
+## Reports
+
+**Reports** tab: this week (Monday to Sunday), month or year, with ‹ › to go back. It shows tasks done, planned versus finished, habit consistency (counted from the day each habit was added), timetable ticks, and money (received, jobs paid, bills, spending, net).
+
+## Streaks and the day boundary
+
+A "day" is the calendar day on your device, from **12:00 am to 12:00 am** local time. A streak counts consecutive days with a tick, ending today, or yesterday if you have not ticked today yet. So it only breaks after a whole day with no tick. If the app is open at midnight it moves to the new day by itself.
+
+## Locking the app on your phone
+
+**Routine > Security > App lock** asks for your fingerprint, face, or the phone's own screen lock (PIN, pattern or password) when you open the app, and after you have been away (you choose how long). You can also set a separate PIN as a fallback. If you forget the PIN, you can reset it with your account password when signed in.
+This is a screen lock for the app, **not encryption**: it keeps people who pick up your phone out, but data stays in the browser's storage. Keep your phone's own screen lock on. Notification text can also show on a locked phone screen, so turn off lock-screen previews in your phone settings if that matters.
+
+## Notifications
+
+**Routine > Notifications > Turn on notifications.** You get several reminders for anything you set and have not done: tasks (more often when Urgent, 30 minutes before and after a time), the timetable, habits (at their own time, plus an evening check), bills, client payments, revisions, and finished jobs that are not paid. Finishing something cancels its reminders. Quiet hours silence only the automatic nudges.
+
+- **While the app is open or installed**, this works as soon as you allow notifications. Nothing else to set up.
+- **iPhone:** first add the app to the Home Screen and open it from there.
+- **When the app is fully closed** needs the one-time setup below. Without it, reminders still arrive whenever the app is running in the background.
+
+### Alerts when the app is closed (optional, about 15 minutes, once)
+
+Needs sync to be set up first.
+1. **Tables.** Run the latest `schema.sql` in the Supabase SQL Editor (safe to run again). `config.js` already holds the public `vapidKey`.
+2. **Edge Function.** Supabase > **Edge Functions > Deploy a new function** > name it `notify` > paste `supabase/functions/notify/index.ts` > turn **off** *Verify JWT* > Deploy.
+3. **Secrets.** Edge Functions > **Secrets**, add `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` (your site's https address) and `CRON_SECRET` (any long random text). If you want a fresh key pair, generate one and put the new public key in `config.js` as `vapidKey`. **Never commit the private key.** `*.local.*` files are git-ignored.
+4. **Schedule.** Edit the two placeholders in `supabase/notify.sql` (project ref, and the same `CRON_SECRET`) and run it in the SQL Editor. It runs the function every minute.
+5. On each device: Routine > Notifications > **Send a test**. A second one should arrive from the server within a minute.
+
 ## Run it on your computer
 
 ```
@@ -47,13 +84,15 @@ Open `http://localhost:3000`.
 | `app.js` | All the logic: tabs, saving, sync, backup and restore. |
 | `style.css` | All the styling, including dark mode. |
 | `config.js` | Your Supabase URL and anon key (optional). |
-| `schema.sql` | The table and the row-level security policy. |
+| `schema.sql` | The tables, row-level security and the reminder functions. |
+| `supabase/functions/notify/index.ts` | Optional: sends reminders to your phone when the app is closed. |
+| `supabase/notify.sql` | Optional: runs that function every minute. |
 | `sw.js`, `manifest.json`, `icon*.png`, `icon.svg` | Offline support and the installable app icon. |
 | `vercel.json` | Security headers (content security policy and friends). |
 
 ## Good to know
 
-- `vercel.json` only allows connections to `*.supabase.co`. If you ever use a Supabase custom domain, add it to `connect-src` there.
+- `vercel.json` only allows connections to `*.supabase.co` and the exchange-rate service. If you ever use a Supabase custom domain, add it to `connect-src` there.
 - The Supabase library is loaded from jsDelivr (only when sync is set up) at a fixed version with a `sha384` integrity hash, in `app.js`. To upgrade, change the version and the hash:
   `curl -s <url> | openssl dgst -sha384 -binary | openssl base64 -A`
 - Editing `app.js`, `style.css` or `index.html` needs no extra step: the service worker checks the network first, so the next open shows the new version.
@@ -63,3 +102,5 @@ Open `http://localhost:3000`.
 - **"Could not sync" banner:** you are offline, the Supabase project is paused, or the URL or key in `config.js` is wrong. Your changes stay on the device and upload on the next try (**Try again**, or **Sync now** in Routine).
 - **"Invalid login credentials":** use the email and password from step 2. There is no sign-up in the app.
 - **Sync card says "Off":** `config.js` still has the placeholder values.
+- **Notifications say "Server part not set up yet":** run the latest `schema.sql`, then reload.
+- **No alert when the app is closed:** check all five steps under "Alerts when the app is closed", and on Android make sure the browser is not battery-restricted.

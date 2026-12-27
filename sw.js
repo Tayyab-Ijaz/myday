@@ -32,5 +32,26 @@ self.addEventListener('fetch', e => {
   const req = e.request, url = new URL(req.url);
   if (req.method !== 'GET') return;
   if (url.origin === location.origin) return e.respondWith(networkFirst(req));
-  if (STATIC_3P.includes(url.hostname)) return e.respondWith(staleWhileRevalidate(req));
+  // Fonts and the pinned Supabase library are cached. Anything else (such as the exchange-rate lookup) always goes to the network.
+  if (STATIC_3P.includes(url.hostname) && (url.hostname !== 'cdn.jsdelivr.net' || url.pathname.includes('/@supabase/'))) return e.respondWith(staleWhileRevalidate(req));
+});
+
+// Background alerts: the server sends a small JSON message at the time of each reminder.
+self.addEventListener('push', e => {
+  let d = {};
+  try { d = e.data.json(); } catch { d = { body: e.data ? e.data.text() : '' }; }
+  e.waitUntil(self.registration.showNotification(d.title || 'My Day', {
+    body: d.body || '', tag: d.key, icon: 'icon-192.png', badge: 'icon-192.png', data: { tab: d.tab || 'Today' }
+  }));
+});
+
+// Tapping a notification opens (or focuses) the app on the right tab.
+self.addEventListener('notificationclick', e => {
+  e.notification.close();
+  const tab = (e.notification.data && e.notification.data.tab) || 'Today';
+  e.waitUntil(clients.matchAll({ type: 'window', includeUncontrolled: true }).then(cs => {
+    const c = cs[0];
+    if (c) { c.postMessage({ tab }); return c.focus(); }
+    return clients.openWindow('./?tab=' + encodeURIComponent(tab));
+  }));
 });

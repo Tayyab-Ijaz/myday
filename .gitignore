@@ -8,3 +8,6 @@ myday-*.json
 node_modules/
 .DS_Store
 Thumbs.db
+
+# Local secrets (VAPID private key, cron secret). Never commit.
+*.local.*

@@ -36,7 +36,9 @@ const ICONS = {
   plus:'<path d="M12 5v14M5 12h14"/>', check:'<path d="m5 12.5 4.5 4.5L19 7.5"/>', arrow:'<path d="M5 12h14M13 6l6 6-6 6"/>',
   alert:'<circle cx="12" cy="12" r="9"/><path d="M12 7.5v5M12 16h.01"/>',
   download:'<path d="M12 4v11M7 11l5 5 5-5M5 20h14"/>', upload:'<path d="M12 16V5M7 9l5-5 5 5M5 20h14"/>',
-  out:'<path d="M9 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h3M16 8l4 4-4 4M20 12H9"/>'
+  out:'<path d="M9 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h3M16 8l4 4-4 4M20 12H9"/>',
+  bell:'<path d="M6 17V11a6 6 0 0 1 12 0v6l1.5 2h-15L6 17Z"/><path d="M10 21h4"/>',
+  reports:'<path d="M5 20V11M12 20V4M19 20v-6"/>', lock:'<rect x="5" y="10.5" width="14" height="10" rx="3"/><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5"/>'
 };
 const ic = (n, s=20) => `<svg class="ic" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${ICONS[n]}</svg>`;
 const chip = (html, tone='') => `<span class="chip ${tone}">${html}</span>`;
@@ -49,18 +51,37 @@ function toast(msg, bad){
 }
 
 /* ---------- what you can store ---------- */
-const F = (n,label,type='text',opts,req) => ({n,label,type,opts,req});
+const F = (n,label,type='text',opts,req,x) => ({n,label,type,opts,req,...x});
 const cur = F('currency','Currency','select',['PKR','USD','CAD','AED','SAR','GBP','EUR']);
 const client = F('client','Client','client');
+const clientHalf = F('client','Client','client',0,0,{half:true});
+
+/* ---------- paid work: budget, upfront and the live PKR/USD rate ---------- */
+const C2 = ['PKR','USD'], other = c => c==='USD' ? 'PKR' : 'USD';
+const PAYS = [['','No payment (personal task)'],['unpaid','Not paid yet'],['upfront','Upfront received'],['paid','Paid in full'],['retainer','Covered by a monthly retainer']];
+const paidWork = v => !!v.pay && v.pay!=='retainer';   // a retainer client pays monthly, not per task: no budget to ask for
+const payFields = [
+  F('pay','Is this paid work?','select',PAYS,0,{wide:true}),
+  F('budget','Total budget','number',0,0,{when:paidWork,must:true,min:0}),
+  F('bcur','Currency','select',C2,0,{when:paidWork}),
+  F('upfront','Upfront received','number',0,0,{when:v=>v.pay==='upfront',must:true,min:0}),
+  F('ucur','Received in','select',C2,0,{when:v=>v.pay==='upfront'}),
+  F('rate','Rate: 1 USD = how many PKR?','number',0,0,{when:v=>v.pay==='upfront' && (v.ucur||'PKR')!==(v.bcur||'PKR'),must:true,min:0}),
+  {n:'_sum',type:'sum',when:paidWork}
+];
 const KINDS = {
   routine: {title:'Daily routine', f:[F('title','Activity'),F('start','Start','time'),F('end','End','time')]},
-  task:    {title:'Tasks', f:[F('title','Task'),F('date','Date','date',0,1),F('priority','Priority','select',['Normal','Urgent','Low']),client]},
-  client:  {title:'Clients', f:[F('title','Name'),F('type','New or old','select',['New','Old']),F('status','Status','select',['Lead','Active','On hold','Finished']),F('contact','Contact'),F('note','Notes','textarea')]},
+  task:    {title:'Tasks', f:[F('title','Task'),F('date','Date','date',0,1),F('time','Time (optional)','time',0,0,{opt:true}),F('priority','Priority','select',['Normal','Urgent','Low']),clientHalf,...payFields]},
+  client:  {title:'Clients', f:[F('title','Name'),F('type','New or old','select',['New','Old']),F('status','Status','select',['Lead','Active','On hold','Finished']),
+    F('retainer','Monthly retainer (leave empty if none)','number',0,0,{opt:true,min:0,wide:true}),
+    F('rcur','Retainer currency','select',['PKR','USD','CAD','AED','SAR','GBP','EUR'],0,{when:v=>+v.retainer>0}),
+    F('rday','Paid on day of month','number',0,0,{opt:true,min:1,when:v=>+v.retainer>0}),
+    F('contact','Contact'),F('note','Notes','textarea')]},
   revision:{title:'Revisions', f:[F('title','What to revise'),client,F('date','Due','date'),F('status','Status','select',['Pending','In progress','Sent'])]},
   payment: {title:'Client payments', f:[F('title','For'),client,F('amount','Amount','number'),cur,F('date','Due','date'),F('status','Status','select',['Pending','Received'])]},
   bill:    {title:'Payments to make', f:[F('title','Pay to / for'),F('amount','Amount','number'),cur,F('date','Due','date'),F('repeat','Repeat','select',['Once','Monthly']),F('status','Status','select',['Unpaid','Paid'])]},
   expense: {title:'Expenses', f:[F('title','Spent on'),F('amount','Amount','number'),cur,F('date','Date','date'),F('type','Type','select',['Household','Personal'])]},
-  habit:   {title:'Habits', f:[F('title','Habit'),F('group','Type','select',['Worship','Habit','Self care','Learning'])]},
+  habit:   {title:'Habits', f:[F('title','Habit'),F('group','Type','select',['Worship','Habit','Self care','Learning']),F('time','Remind at (optional)','time',0,0,{opt:true})]},
   learn:   {title:'Self learning', f:[F('title','Skill or topic'),F('step','Next small step'),F('status','Status','select',['To learn','Learning','Done'])]},
   goal:    {title:'Savings goals', f:[F('title','Goal'),F('target','Target','number'),F('saved','Saved so far','number'),cur]}
 };
@@ -113,12 +134,13 @@ function saveMany(list){
     tomb = tomb.filter(t => !ids.has(t.id));
     for(const o of list){
       const {_seed, _del, ...rest} = o, n = {...rest, _u:stamp()}, i = at.get(o.id);
-      if(i===undefined){ at.set(o.id, next.length); next.push(n) } else next[i] = n;
+      if(i===undefined){ if(n.kind==='habit' && !n.since) n.since = today(); at.set(o.id, next.length); next.push(n) } else next[i] = n;   // habits remember when they began, for reports
       dirty.add(o.id);
     }
     items = next;
   });
   render(); if(ok) syncSoon();
+  if(ok && list.some(o => o.kind==='client')) ensureRetainers();
   return ok;
 }
 const save = o => saveMany([o]);
@@ -133,7 +155,7 @@ const CFG = window.CONFIG || {};
 const configured = !!(CFG.url && CFG.anonKey && !/YOUR-/.test(CFG.url + CFG.anonKey));
 let sb, session, authReady = false, syncing = false, again = false, syncTimer;
 const st = {s: configured ? 'out' : 'off', at: 0, err: ''};
-const softRender = () => { if(!document.activeElement?.matches?.('#sync input')) render() };   // never wipe a half-typed sign-in form
+const softRender = () => { if(!document.activeElement?.matches?.('#sync input, #notif input')) render() };   // never wipe a half-typed sign-in form
 
 function setSt(s, err=''){
   const wasErr = st.s==='err';
@@ -188,6 +210,8 @@ async function sync(){
     sent.forEach((u,id) => { if(now.get(id)?._u === u) dirty.delete(id) });   // edited again meanwhile: stays queued
     if(!write()) toast(FULL, true);
     setSt('ok');
+    ensureRetainers();   // a retainer set up on another device may need this month's payment here
+    scheduleRemote().catch(() => {});
   } catch(e) {
     write(); setSt('err', errMsg(e));
   } finally {
@@ -196,7 +220,8 @@ async function sync(){
     if(again){ again = false; syncSoon() }
   }
 }
-function onSignedIn(){
+async function onSignedIn(){
+  if(notifOK()) pushSub().then(s => { pushState = s; softRender() });
   const id = session.user.id;
   if(owner !== id){   // first time this account is used on this device: upload everything that is here
     owner = id; pullTs = -1;
@@ -249,12 +274,87 @@ function syncCard(){
     <div class="btns"><button data-sync>${ic('arrow',18)}Sync now</button><button data-sync-out>${ic('out',18)}Sign out</button></div></div>`;
 }
 
+/* ---------- live exchange rate (PKR per 1 USD) ---------- */
+const RATE_KEY = 'myday:rate';
+const RATE_SRC = [
+  ['https://open.er-api.com/v6/latest/USD', j => j?.rates?.PKR, 'ExchangeRate-API'],
+  ['https://cdn.jsdelivr.net/npm/@fawazahmed0/currency-api@latest/v1/currencies/usd.json', j => j?.usd?.pkr, 'fawazahmed0/currency-api']
+];
+let rate = readJSON(RATE_KEY, null);                     // {v, at, src}: the last rate we managed to fetch
+const liveRate = () => rate?.v > 1 ? rate.v : 0;
+async function ensureRate(force){
+  if(!force && rate && Date.now() - rate.at < 6*36e5) return rate;
+  for(const [url, pick, src] of RATE_SRC){
+    try {
+      const r = await fetch(url, {cache:'no-store', signal:AbortSignal.timeout(7000)});
+      const v = r.ok && +pick(await r.json());
+      if(v > 1 && v < 1e5){ rate = {v, at:Date.now(), src}; try { localStorage.setItem(RATE_KEY, JSON.stringify(rate)) } catch {} return rate }
+    } catch {}
+  }
+  return rate;   // offline or both sources down: keep the last known rate
+}
+const toCur = (v, from, to, r) => from===to ? v : !r ? null : from==='USD' ? v*r : v/r;
+const money = (v, c) => nb(`${c} ${(+v||0).toLocaleString(undefined,{maximumFractionDigits: c==='USD' ? 2 : 0})}`);
+const round2 = n => Math.round(n*100)/100;
+
+// What a paid job is worth, how much of it has arrived, and what is still due on completion.
+function payInfo(t){
+  if(!t.pay || t.pay==='retainer') return null;
+  const b = t.bcur || 'PKR', budget = +t.budget || 0, r = +t.rate || liveRate();
+  let got = 0;
+  if(t.pay==='paid') got = budget;
+  else if(t.pay==='upfront'){ const uc = t.ucur || 'PKR'; got = toCur(+t.upfront || 0, uc, b, r) }
+  const left = got===null ? null : Math.max(0, budget - got);
+  return {pay:t.pay, b, budget, got, left, rate:r, eq: left===null || !r ? null : toCur(left, b, other(b), r)};
+}
+function payChip(t){
+  if(t.pay==='retainer') return chip('Retainer');
+  const p = payInfo(t); if(!p) return '';
+  const amt = p.budget ? ' · '+money(p.budget, p.b) : '';
+  if(p.pay==='paid') return chip(ic('check',12)+'Paid'+amt, 'good');
+  const tone = t.done ? 'bad' : 'hi';   // work is finished but the money is not in
+  if(p.pay==='unpaid') return chip(ic('alert',12)+'Not paid'+amt, tone);
+  return chip('Upfront in'+(p.left!==null && p.budget ? ' · '+money(p.left, p.b)+' due' : ''), tone);
+}
+// Retainer clients pay a fixed amount each month, not per project. Each month gets one "Monthly retainer" payment
+// (a normal client payment, so reminders, Money and Reports all just work). The id is fixed per client and month,
+// so two devices creating it at once end up with one copy. A copy you delete is never brought back.
+const retainerClients = () => of('client').filter(c => +c.retainer > 0 && c.status!=='Finished');
+function ensureRetainers(){
+  const m = today().slice(0,7), [y, mo] = m.split('-').map(Number), last = new Date(y, mo, 0).getDate(), out = [];
+  for(const c of retainerClients()){
+    const id = `ret-${c.id}-${m}`, ex = get(id), amount = +c.retainer, currency = c.rcur || 'PKR';
+    const date = `${m}-${String(Math.min(Math.max(Math.round(+c.rday) || 1, 1), last)).padStart(2,'0')}`;
+    if(ex){ if(ex.auto && ex.status==='Pending' && (+ex.amount!==amount || ex.currency!==currency || ex.date!==date || ex.client!==c.id)) out.push({...ex, amount, currency, date}); continue }
+    if(tomb.some(t => t.id===id)) continue;
+    out.push({id, kind:'payment', auto:true, title:'Monthly retainer · '+monthName(m), client:c.id, amount, currency, date, status:'Pending'});
+  }
+  if(out.length) saveMany(out);
+}
+const normPay = o => o.kind!=='task' ? o : {...o, paidOn: o.pay==='paid' ? (o.paidOn || today()) : ''};
+function paySummary(v){
+  const p = payInfo(v); if(!p) return '';
+  if(!p.budget) return '<p class="hint">Enter the total budget to see what is due on completion.</p>';
+  const uc = v.ucur || 'PKR', row = (k, val, cls='') => `<div class="${cls}"><span>${k}</span><b>${val}</b></div>`;
+  let h = row('Total budget', money(p.budget, p.b));
+  if(v.pay==='upfront') h += row('Upfront received', money(+v.upfront||0, uc) + (uc!==p.b && p.got!==null ? ` ≈ ${money(p.got, p.b)}` : ''));
+  h += v.pay==='paid' ? row('Due on completion', 'Nothing, paid in full', 'due')
+    : row('Due on completion', p.left===null ? 'Enter the rate above' : money(p.left, p.b) + (p.eq!==null ? ` ≈ ${money(p.eq, other(p.b))}` : ''), 'due');
+  const live = liveRate(), r = +v.rate;
+  if(v.pay==='upfront' && uc!==p.b){
+    h += `<p class="hint">${live ? `Live rate: 1 USD = ${live.toFixed(2)} PKR (${esc(rate.src)}, checked ${new Date(rate.at).toLocaleTimeString(undefined,{hour:'numeric',minute:'2-digit'})}).`
+      : 'No live rate available (offline?). Type the rate you got.'}${live && r && Math.abs(r-live) > .005 ? ` <button type="button" class="linkbtn inl" data-userate>Use the live rate</button>` : ''} Change it to the rate you actually received.</p>`;
+  }
+  return h;
+}
+
 /* ---------- timetable ---------- */
-function blocks(){
-  const d = get('day-'+day);
+function blocksOf(dd){
+  const d = get('day-'+dd);
   return (d ? d.blocks : of('routine').map(r=>({id:r.id,title:r.title,start:r.start,end:r.end,done:false})))
     .slice().sort((a,b)=>(a.start||'').localeCompare(b.start||''));
 }
+const blocks = () => blocksOf(day);
 const saveDay = b => save({id:'day-'+day, kind:'day', blocks:b});
 const inBlock = (x, n) => { const s=mins(x.start), e=mins(x.end); return s!==e && (e>s ? n>=s&&n<e : n>=s||n<e) };
 const nowMin = () => { const d=new Date(); return d.getHours()*60+d.getMinutes() };
@@ -281,6 +381,13 @@ function shift(){
 const sums = list => tally(list).map(([c,v])=>c+' '+v.toLocaleString()).join(', ');
 function tally(list){ const t={}; list.forEach(x=>t[x.currency||'']=(t[x.currency||'']||0)+(+x.amount||0)); return Object.entries(t) }
 const stat = (label, list) => `<div class="stat"><span>${label}</span>${tally(list).map(([c,v])=>`<strong class="${v<0?'neg':''}">${esc(c)} ${v.toLocaleString()}</strong>`).join('') || '<strong>0</strong>'}</div>`;
+const jobAmounts = (list, k) => list.map(t => { const p = payInfo(t); return {currency:p.b, amount: round2(p[k] ?? p.budget)} });
+function jobs(){
+  const all = of('task').filter(t=>t.pay && t.pay!=='retainer'), open = all.filter(t=>t.pay!=='paid').sort((a,b)=>(a.date||'').localeCompare(b.date||'')), paid = all.filter(t=>t.pay==='paid').sort((a,b)=>(b.paidOn||'').localeCompare(a.paidOn||''));
+  if(!all.length) return `<div class="head"><h2>Paid work</h2></div><div class="list"><div class="empty">Add a task and choose “Is this paid work?” to track budgets and payments here.</div></div>`;
+  return `<div class="head"><h2>Paid work</h2></div><div class="list">${open.map(row).join('') || '<div class="empty">Everything is paid.</div>'}</div>
+    ${paid.length?`<details class="fold" data-fold="jobs-paid" ${openFolds.has('jobs-paid')?'open':''}><summary>Paid (${paid.length})</summary><div class="list">${paid.map(row).join('')}</div></details>`:''}`;
+}
 function clientSummary(id){
   const r = of('revision').filter(x=>x.client===id && x.status!=='Sent').length;
   const owed = sums(of('payment').filter(x=>x.client===id && x.status!=='Received'));
@@ -292,10 +399,10 @@ function row(o){
   const done = isDone(o), late = !done && DONE[o.kind] && o.date && o.date < today();
   const text = [get(o.client)?.title, o.amount && nb(`${o.currency} ${num(o.amount)}`),
     o.target && nb(`${o.currency} ${num(o.saved)} of ${num(o.target)}`),
-    o.start && nb(`${fmtTime(o.start)} to ${fmtTime(o.end)}`), o.kind==='client' && clientSummary(o.id),
+    o.start && nb(`${fmtTime(o.start)} to ${fmtTime(o.end)}`), o.kind!=='routine' && o.time && nb(fmtTime(o.time)), o.kind==='client' && +o.retainer>0 && nb(`Retainer ${o.rcur||'PKR'} ${num(o.retainer)}/month`), o.kind==='client' && clientSummary(o.id),
     dl && o.date && nb((dl.label==='Due'?'Due ':'')+rel(o.date)), o.type, o.step, o.repeat==='Monthly'&&'Monthly']
     .filter(Boolean).map(esc).join(' · ');
-  const chips = (late ? chip(ic('alert',12)+'Overdue','bad') : '') + (o.priority==='Urgent' ? chip(ic('alert',12)+'Urgent','bad') : o.priority==='Low' ? chip('Low') : '');
+  const chips = (o.kind==='task' ? payChip(o) : '') + (late ? chip(ic('alert',12)+'Overdue','bad') : '') + (o.priority==='Urgent' ? chip(ic('alert',12)+'Urgent','bad') : o.priority==='Low' ? chip('Low') : '');
   const pct = o.target ? Math.max(0, Math.min(100, (+o.saved||0)/(+o.target)*100)) : null;
   return `<div class="row ${done?'done':''} ${late?'late':''}">
     ${o.kind==='task'||DONE[o.kind] ? chk(`data-check="${o.id}"`, done, 'Done: '+o.title) : ''}
@@ -313,6 +420,7 @@ function taskRow(t, mv){
   const chips = (t.priority==='Urgent' && !t.done ? chip(ic('alert',12)+'Urgent','bad') : '')
     + (late ? chip(ic('alert',12)+'Planned '+esc(fmtDate(t.date)),'bad') : '')
     + (t.moved ? chip('Moved '+t.moved+'×','hi') : '')
+    + (t.time && !t.done ? chip(fmtTime(t.time)) : '') + payChip(t)
     + (t.done ? '' : `<button class="pill sm" data-later="${t.id}">Tomorrow ${ic('arrow',14)}</button>`);
   return `<div class="row ${t.done?'done':''} ${late||t.priority==='Urgent'&&!t.done?'late':''}">
   ${chk(`data-check="${t.id}"`, t.done, 'Done: '+t.title)}
@@ -324,6 +432,7 @@ function taskList(){
   const l = dayTasks(), open = l.filter(t=>!t.done), old = open.filter(t=>t.date<today());
   const mv = t => { const i = open.indexOf(t); return t.done ? null : {up: i>0 && rank(open[i-1])===rank(t), down: i<open.length-1 && rank(open[i+1])===rank(t)} };
   return `<form id="quick" class="quick"><input name="title" placeholder="Add a task…" aria-label="New task" autocomplete="off" required>
+    <select name="pay" aria-label="Is this paid work?">${PAYS.map(([v,l])=>`<option value="${v}">${esc(v ? l : 'No payment')}</option>`).join('')}</select>
     <button class="main" value="Normal">Add</button><button class="warn" value="Urgent">Urgent</button></form>
     <div class="head"><h2>Tasks <span class="count">${l.length-open.length}/${l.length} done</span></h2></div>
     ${old.length?`<button class="pill wide" data-pull>${ic('arrow',16)}Move ${old.length} unfinished to today</button>`:''}
@@ -368,7 +477,7 @@ const DEFAULTS = [
   ['Fajr prayer','Worship'],['Dhuhr prayer','Worship'],['Asr prayer','Worship'],['Maghrib prayer','Worship'],['Isha prayer','Worship'],
   ['Read Quran (at least one page)','Worship'],['Morning adhkar','Worship'],['Evening adhkar','Worship'],['Duha prayer','Worship'],['Give sadaqah, even something small','Worship'],
   ['Walk 20 minutes','Self care'],['Sleep on time','Self care'],['Read 10 pages','Learning']
-].map(([title,group],i) => ({id:'default-'+i, kind:'habit', title, group, days:[]}));
+].map(([title,group],i) => ({id:'default-'+i, kind:'habit', title, group, days:[], since:today()}));
 const asSeed = o => ({...o, _u:0, _seed:true});   // seeds never overwrite data from another device and are not uploaded until you change them
 
 /* ---------- grow ---------- */
@@ -385,6 +494,71 @@ function habitRow(h){
 }
 const habits = group => { const l = of('habit').filter(h=>h.group===group); return l.length ? `<div class="head"><h2>${group}</h2></div><div class="list">${l.map(habitRow).join('')}</div>` : '' };
 const allHabits = () => ['Worship','Habit','Self care','Learning'].map(habits).join('');
+
+/* ---------- reports: a week, a month or a year at a glance ---------- */
+const rep = {range:'week', off:0};
+const SHORT = d => new Date(d+'T12:00').toLocaleDateString(undefined,{day:'numeric',month:'short'});
+const daysIn = (from, to) => { const l = []; for(let d=from; d<=to; d=addDays(d,1)) l.push(d); return l };
+function period(){
+  const t = today(), n = rep.off;
+  if(rep.range==='week'){   // Monday to Sunday
+    const mon = addDays(t, -((new Date(t+'T12:00').getDay()+6)%7) + n*7), to = addDays(mon, 6);
+    return {from:mon, to, label: n===0 ? 'This week' : n===-1 ? 'Last week' : SHORT(mon)+' to '+SHORT(to), sub:SHORT(mon)+' to '+SHORT(to)};
+  }
+  if(rep.range==='month'){
+    const m = addMonths(t.slice(0,7), n), to = addDays(addMonths(m,1)+'-01', -1);
+    return {from:m+'-01', to, label: n===0 ? 'This month' : n===-1 ? 'Last month' : monthName(m), sub:monthName(m)};
+  }
+  const y = +t.slice(0,4) + n;
+  return {from:y+'-01-01', to:y+'-12-31', label: n===0 ? 'This year' : n===-1 ? 'Last year' : String(y), sub:String(y)};
+}
+function buckets(P){
+  if(rep.range==='year') return Array.from({length:12}, (_,i) => { const m = P.from.slice(0,5)+String(i+1).padStart(2,'0'); return {label:'JFMAMJJASOND'[i], test:d => d.slice(0,7)===m, name:monthName(m)} });
+  return daysIn(P.from, P.to).map((d,i) => ({label: rep.range==='week' ? new Date(d+'T12:00').toLocaleDateString(undefined,{weekday:'narrow'}) : ((i+1)%5===0 || i===0 ? String(i+1) : ''), test:x => x===d, name:fmtDate(d)}));
+}
+function bars(counts, bk){
+  const max = Math.max(1, ...counts), many = counts.length > 12 && rep.range!=='year';
+  return `<div class="bars ${many?'dense':''}" role="img" aria-label="Tasks done: ${esc(counts.map((c,i)=>bk[i].name+' '+c).join(', '))}">${counts.map((c,i)=>
+    `<div class="bcol">${many?'':`<b>${c||''}</b>`}<i class="${c?'':'zero'}" data-h="${(c/max*100).toFixed(1)}"></i><span>${bk[i].label}</span></div>`).join('')}</div>`;
+}
+function habitStats(P){
+  const to = P.to < today() ? P.to : today();
+  return of('habit').map(h => {
+    const first = (h.days||[]).slice().sort()[0], start = h.since || first || P.from, from = start > P.from ? start : P.from;
+    if(from > to) return null;
+    const ds = daysIn(from, to), set = new Set(h.days||[]);
+    let best = 0, run = 0; ds.forEach(d => { run = set.has(d) ? run+1 : 0; best = Math.max(best, run) });
+    const got = ds.filter(d => set.has(d)).length;
+    return {h, poss:ds.length, got, best, pct:Math.round(got/ds.length*100)};
+  }).filter(Boolean);
+}
+function reportView(){
+  const P = period(), inP = d => !!d && d >= P.from && d <= P.to, T = of('task');
+  const doneT = T.filter(t => t.done && inP(t.doneOn)), planned = T.filter(t => inP(t.date)), plannedDone = planned.filter(t => t.done);
+  const bk = buckets(P), counts = bk.map(b => doneT.filter(t => b.test(t.doneOn)).length);
+  const hs = habitStats(P), hGot = hs.reduce((s,x)=>s+x.got,0), hPoss = hs.reduce((s,x)=>s+x.poss,0);
+  const dayItems = of('day').filter(x => inP(x.id.slice(4))), bl = dayItems.flatMap(x => x.blocks||[]);
+  const got = of('payment').filter(x => x.status==='Received' && inP(x.doneOn||x.date));
+  const jobsPaid = T.filter(t => t.pay==='paid' && inP(t.paidOn));
+  const bills = of('bill').filter(x => x.status==='Paid' && inP(x.doneOn||x.date)), exp = of('expense').filter(x => inP(x.date));
+  const net = [...got, ...jobAmounts(jobsPaid,'budget'), ...[...bills, ...exp].map(x=>({...x, amount:-x.amount}))];
+  const pc = (a,b) => b ? Math.round(a/b*100)+'%' : 'none';
+  const tile = (l,v,s='') => `<div class="stat"><span>${l}</span><strong>${v}</strong>${s?`<small>${s}</small>`:''}</div>`;
+  const sent = of('revision').filter(r => r.status==='Sent' && inP(r.doneOn||r.date)).length;
+  return `<div class="seg" role="group" aria-label="Report range">${['week','month','year'].map(r=>`<button data-range="${r}" class="${rep.range===r?'on':''}" aria-pressed="${rep.range===r}">${r[0].toUpperCase()+r.slice(1)}</button>`).join('')}</div>
+  <div class="head"><h2>Tasks</h2></div>
+  <div class="stats">${tile('Tasks done', doneT.length)}${tile('Planned and finished', pc(plannedDone.length, planned.length), planned.length ? `${plannedDone.length} of ${planned.length}` : 'nothing was planned')}
+    ${tile('Still open', planned.length-plannedDone.length, 'planned in this period')}${tile('Revisions sent', sent)}</div>
+  <div class="card chart"><h3>Tasks done ${rep.range==='year'?'per month':'per day'}</h3>${doneT.length ? bars(counts, bk) : '<p class="hint">No tasks were completed in this period.</p>'}</div>
+  <div class="head"><h2>Habits</h2></div>
+  <div class="stats">${tile('Habit consistency', pc(hGot, hPoss), hPoss ? `${hGot} of ${hPoss} daily checks` : 'no habits yet')}${tile('Timetable', pc(bl.filter(b=>b.done).length, bl.length), bl.length ? `${bl.filter(b=>b.done).length} of ${bl.length} blocks ticked` : 'no days with a timetable')}</div>
+  ${hs.length ? `<div class="list">${hs.sort((x,y)=>y.pct-x.pct).map(x=>`<div class="row"><div class="t"><span class="ttl">${esc(x.h.title)}</span>
+    <small class="meta"><span>${x.got} of ${x.poss} days${x.best>1?' · best run '+x.best:''}</span></small><div class="bar" role="img" aria-label="${x.pct}%"><i data-w="${x.pct}"></i></div></div><span class="pct">${x.pct}%</span></div>`).join('')}</div>` : ''}
+  <div class="head"><h2>Money</h2></div>
+  <div class="stats">${stat('Received from clients', got)}${stat('Jobs paid', jobAmounts(jobsPaid,'budget'))}${stat('Bills paid', bills)}${stat('Spent', exp)}</div>
+  <div class="stats one">${stat('Net: received and jobs paid, minus bills and spending', net)}</div>
+  <p class="note">Weeks run Monday to Sunday. Habit percentages count from the day each habit was added.</p>`;
+}
 
 /* ---------- tabs ---------- */
 const VIEWS = {
@@ -414,7 +588,10 @@ const VIEWS = {
     const net = [...got, ...[...paid, ...exp].map(x=>({...x,amount:-x.amount}))];
     return `<div class="stats">${stat('Received',got)}${stat('Received minus paid and spent',net)}${stat('Bills paid',paid)}${stat('Spent',exp)}</div>
     <div class="head"><h2>Open balances</h2></div>
-    <div class="stats">${stat('Clients owe you', of('payment').filter(x=>x.status!=='Received'))}${stat('You still have to pay', of('bill').filter(x=>x.status!=='Paid'))}</div>
+    <div class="stats">${stat('Clients owe you', of('payment').filter(x=>x.status!=='Received'))}${stat('You still have to pay', of('bill').filter(x=>x.status!=='Paid'))}
+    ${retainerClients().length ? stat('Monthly retainers', retainerClients().map(c => ({currency:c.rcur||'PKR', amount:+c.retainer}))) : ''}
+    ${stat('Jobs still to be paid', jobAmounts(of('task').filter(t=>t.pay && t.pay!=='paid' && t.pay!=='retainer'), 'left'))}${stat('Jobs paid in '+monthName(m), jobAmounts(of('task').filter(t=>t.pay==='paid' && (t.paidOn||'').startsWith(m)), 'budget'))}</div>
+    ${jobs()}
     ${section('payment', of('payment').filter(x=>x.status!=='Received' || inM(x)))}${section('bill', of('bill').filter(x=>x.status!=='Paid' || inM(x)))}
     ${section('expense', exp, 'Expenses in '+monthName(m))}${section('goal')}`;
   },
@@ -425,6 +602,7 @@ const VIEWS = {
     ${allHabits() || `<div class="empty"><p>No habits yet.</p><button class="main" data-starter>Add default habits</button></div>`}
     ${section('learn')}`;
   },
+  Reports(){ return reportView() },
   Routine(){
     return section('routine') + `<p class="note">Changes apply to days you have not edited or ticked yet.</p>
     <div class="head"><h2>Your data</h2></div>
@@ -435,10 +613,12 @@ const VIEWS = {
       : 'Plans are saved on this device only until you sign in above. A backup file is the safety net, so download one now and then.'}</p>
       <div class="btns"><button data-backup>${ic('download',18)}Download backup</button><button data-restore>${ic('upload',18)}Restore backup</button>
       <input type="file" id="restore" accept="application/json,.json" hidden>
-      ${installEv?'<button data-install>Install app</button>':''}</div></div>`;
+      ${installEv?'<button data-install>Install app</button>':''}</div></div>
+    <div class="head"><h2>Notifications</h2></div>${notifCard()}
+    <div class="head"><h2>Security</h2></div>${lockCard()}`;
   }
 };
-const SUB = {Work:'Review, revisions and tasks', Clients:'', Money:'', Grow:'Small steps, every day', Routine:'The day that repeats'};
+const SUB = {Reports:'', Work:'Review, revisions and tasks', Clients:'', Money:'', Grow:'Small steps, every day', Routine:'The day that repeats'};
 
 const ring = (a,b) => `<div class="ring" role="img" aria-label="${a} of ${b} tasks done"><svg viewBox="0 0 36 36"><circle class="rt" cx="18" cy="18" r="15.9" pathLength="100"/>${a?`<circle class="rf" cx="18" cy="18" r="15.9" pathLength="100" stroke-dasharray="${Math.round(a/b*100)} 100"/>`:''}</svg><b>${a}/${b}</b></div>`;
 function header(){
@@ -448,6 +628,8 @@ function header(){
       <h1>${d.toLocaleDateString(undefined,{weekday:'long'})} <span>${d.toLocaleDateString(undefined,{day:'numeric',month:'long'})}</span></h1></div>${l.length?ring(a,l.length):''}</header>`;
   }
   const sub = tab==='Clients' ? of('client').length+' in total' : SUB[tab];
+  if(tab==='Reports'){ const P = period();
+    return `<header class="top"><div><p class="eyebrow">${esc(P.sub)}</p><h1>Reports</h1></div><div class="stepper"><button class="icon" data-rep="-1" aria-label="Earlier">${ic('left')}</button><span>${esc(P.label)}</span><button class="icon" data-rep="1" aria-label="Later" ${rep.off>=0?'disabled':''}>${ic('right')}</button></div></header>` }
   const step = tab==='Money' ? `<div class="stepper"><button class="icon" data-month="-1" aria-label="Previous month">${ic('left')}</button><span>${monthName(month)}</span><button class="icon" data-month="1" aria-label="Next month">${ic('right')}</button></div>` : '';
   return `<header class="top"><div>${sub?`<p class="eyebrow">${sub}</p>`:''}<h1>${tab}</h1></div>${step}</header>`;
 }
@@ -457,13 +639,15 @@ const navBar = () => `<nav aria-label="Main"><div class="brand"><img src="icon.s
 function paint(){
   app.querySelectorAll('[data-l]').forEach(e => e.style.left = e.dataset.l + '%');
   app.querySelectorAll('[data-w]').forEach(e => e.style.width = e.dataset.w + '%');
+  app.querySelectorAll('[data-h]').forEach(e => e.style.height = e.dataset.h + '%');
 }
 const focusKey = el => { const k = Object.keys(el.dataset||{})[0];
   return k ? `[data-${k.replace(/[A-Z]/g,c=>'-'+c.toLowerCase())}="${CSS.escape(el.dataset[k])}"]` : el.id ? '#'+CSS.escape(el.id) : '' };
 
 function render(){
+  if(locked){ if(!app.querySelector('.lockscreen')) showLock(); return }
   if(dlg.open) return;
-  const ae = document.activeElement, q = app.querySelector('#quick input'), draft = q?.value, inQuick = ae===q;
+  const ae = document.activeElement, q = app.querySelector('#quick input'), draft = q?.value, inQuick = ae===q, qpay = app.querySelector('#quick select')?.value;
   const fk = !inQuick && ae && app.contains(ae) ? focusKey(ae) : '';
   try {
     app.innerHTML = `${configured && authReady && !session && st.s!=='nolib' && tab!=='Routine'?`<p class="banner signin">${ic('alert',16)}<span>Not signed in. Your plans are only on this device.</span> <button class="linkbtn inl" data-signin>Sign in to sync</button></p>`:''}${st.s==='err'?`<p class="banner">${ic('alert',16)}Could not sync. Your changes are saved on this device. <button class="linkbtn inl" data-sync>Try again</button></p>`:''}${header()}${VIEWS[tab]()}${navBar()}`;
@@ -474,6 +658,7 @@ function render(){
   paint();
   const nq = app.querySelector('#quick input');
   if(nq && draft) nq.value = draft;
+  if(qpay) app.querySelector('#quick select').value = qpay;
   if(nq && inQuick) nq.focus();
   else if(fk) app.querySelector(fk)?.focus({preventScroll:true});
 }
@@ -483,24 +668,71 @@ function fatal(title, msg, attr, label){
 
 /* ---------- add / edit form ---------- */
 function form(fields, o, onSave, onDelete, title){
+  const vis = (f, v) => !f.when || f.when(v);
   dlg.innerHTML = `<form method="dialog" aria-labelledby="dlgt"><h3 id="dlgt">${esc(title)}</h3><div class="fields">${fields.map(f=>{
+    if(f.type==='sum') return `<div class="paysum" data-f="${f.n}" aria-live="polite"></div>`;
     const v = o[f.n] ?? '';
     const sel = opts => `<select name="${f.n}">${opts.map(([val,l])=>`<option value="${esc(val)}" ${val===v?'selected':''}>${esc(l)}</option>`).join('')}</select>`;
-    const el = f.type==='select' ? sel(f.opts.map(x=>[x,x]))
+    const el = f.type==='select' ? sel(f.opts.map(x=>Array.isArray(x)?x:[x,x]))
       : f.type==='client' ? sel([['','No client'],...of('client').map(c=>[c.id,c.title])])
       : f.type==='textarea' ? `<textarea name="${f.n}">${esc(v)}</textarea>`
-      : `<input name="${f.n}" type="${f.type}" step="any" autocomplete="off" value="${esc(v)}" ${f.n==='title'||f.type==='time'||f.req?'required':''}>`;
-    return `<label class="${['date','time','number','select'].includes(f.type)?'half':''}"><span>${f.label}</span>${el}</label>`}).join('')}</div>
+      : `<input name="${f.n}" type="${f.type}" step="any" autocomplete="off" value="${esc(v)}" ${f.min!==undefined?`min="${f.min}"`:''} ${f.n==='title'||(f.type==='time'&&!f.opt)||f.req?'required':''}>`;
+    return `<label data-f="${f.n}" class="${!f.wide && (f.half || ['date','time','number','select'].includes(f.type))?'half':''}"><span>${f.label}</span>${el}</label>`}).join('')}</div>
     <div class="actions"><button class="main" value="ok">Save</button><button value="x" formnovalidate>Cancel</button>${onDelete?'<button class="danger" value="del" formnovalidate>Delete</button>':''}</div></form>`;
+  const fe = dlg.querySelector('form');
+  let lastSum = '';
+  const read = () => { const v = {...o}; [...fe.elements].forEach(x => { if(x.name) v[x.name] = x.value }); return v };
+  // Show only the fields that apply to the answers so far, and keep the "due on completion" summary current.
+  const refresh = () => {
+    const v = read();
+    fields.forEach(f => {
+      const el = fe.querySelector(`[data-f="${f.n}"]`), show = vis(f, v);
+      el.hidden = !show;
+      el.querySelectorAll('input,select,textarea').forEach(x => { x.disabled = !show; if(f.must) x.required = show });
+    });
+    const sum = fe.querySelector('.paysum');   // only rewrite it when it changed, or a tap on its button would land on a replaced element
+    if(sum && !sum.hidden){ const h = paySummary(v); if(h !== lastSum){ lastSum = h; sum.innerHTML = h } }
+    const rt = fe.elements.rate; if(rt && !rt.disabled && !rt.value && !rt.dataset.t && liveRate()) rt.value = round2(liveRate());
+  };
+  if(fields.some(f => f.when)){
+    fe.addEventListener('input', e => { if(e.target.name==='rate') e.target.dataset.t = '1' });
+    fe.addEventListener('input', refresh); fe.addEventListener('change', refresh);
+    fe.addEventListener('click', e => { if(e.target.closest('[data-userate]')){ fe.elements.rate.value = round2(liveRate()); fe.elements.rate.dataset.t = '1'; refresh() } });
+    refresh(); ensureRate().then(() => dlg.open && refresh());
+  }
   dlg.returnValue='';
   dlg.onclose = () => {
-    if(dlg.returnValue==='ok') onSave({...o, ...Object.fromEntries(new FormData(dlg.querySelector('form')))});
+    if(dlg.returnValue==='ok'){
+      const v = read(); fields.forEach(f => { if(f.type!=='sum' && !vis(f, v)) v[f.n] = '' });   // answers that no longer apply are cleared
+      onSave(v);
+    }
     else if(dlg.returnValue==='del' && confirm(`Delete "${o.title}"?`)) onDelete();
     else render();
   };
   dlg.showModal();
 }
 dlg.addEventListener('click', e => { if(e.target===dlg) dlg.close() });
+
+const editItem = id => { const o = get(id); if(o) form(KINDS[o.kind].f, o, n => save(normPay(n)), () => remove(o.id), 'Edit '+ONE[o.kind]) };
+// When a paid job is ticked off, ask the one question that matters: has the rest been paid?
+function askPaid(t){
+  const p = payInfo(t); if(!p || t.pay==='paid') return;
+  const due = p.budget ? `Still due on completion: <b>${money(p.left ?? p.budget, p.b)}</b>${p.eq!==null ? ` (≈ ${money(p.eq, other(p.b))})` : ''}.` : 'No budget was entered for this job.';
+  dlg.innerHTML = `<form method="dialog" aria-labelledby="dlgt"><h3 id="dlgt">Was “${esc(t.title)}” paid?</h3><p class="ask">${due}</p>
+    <div class="actions"><button class="main" value="paid">Yes, paid in full</button><button value="later">Not yet</button><button value="edit">Edit payment</button></div></form>`;
+  dlg.returnValue = '';
+  dlg.onclose = () => {
+    const v = dlg.returnValue, cur = get(t.id);
+    if(v==='paid' && cur) save(normPay({...cur, pay:'paid'}));
+    else if(v==='edit') editItem(t.id);
+    else render();
+  };
+  dlg.showModal();
+}
+function setDone(o, done){
+  const n = {...o, done, doneOn: done ? today() : null};
+  save(n); if(done) askPaid(n);
+}
 
 function setStatus(o, status){
   const upd = [{...o, status, doneOn: status===DONE[o.kind]?.[0] ? today() : null}];
@@ -518,7 +750,7 @@ async function restore(input){
     if(f.size > 8e6) throw Error('That file is too large to be a My Day backup.');
     const a = JSON.parse(await f.text());
     const ok = o => o && typeof o==='object' && typeof o.id==='string' && /^[\w.:-]{1,100}$/.test(o.id)
-      && typeof o.kind==='string' && (o.kind==='day' ? Array.isArray(o.blocks) : Object.hasOwn(KINDS,o.kind));
+      && typeof o.kind==='string' && (o.kind==='day' ? Array.isArray(o.blocks) : o.kind==='settings' ? typeof o.rem==='object' : Object.hasOwn(KINDS,o.kind));
     if(!Array.isArray(a) || !a.length || !a.every(ok)) throw Error('This file is not a My Day backup.');
     if(!confirm(`Restore ${a.length} items from ${f.name}?\nItems with the same id are overwritten. Nothing is deleted.`)) return;
     if(await saveMany(a)) toast(`Restored ${a.length} items.`);
@@ -532,10 +764,12 @@ app.addEventListener('click', e => {
   if(d.day){day=addDays(day,+d.day); render()}
   if('today' in d){day=today(); render()}
   if(d.month){month=addMonths(month,+d.month); render()}
+  if(d.range){rep.range=d.range; rep.off=0; render()}
+  if(d.rep){rep.off=Math.min(0, rep.off+ +d.rep); render()}
   if('another' in d){skip++; render()}
   if('idea' in d){ save({id:'idea-'+today()+'-'+skip, kind:'task', title:idea(), priority:'Low', date:today()}); toast('Added to today\'s tasks.') }
   if('starter' in d) saveMany(DEFAULTS);
-  if(d.finish) save({...get(d.finish),done:true,doneOn:today()});
+  if(d.finish) setDone(get(d.finish), true);
   if(d.up) move(d.up,-1);
   if(d.down) move(d.down,1);
   if(d.later){const t=get(d.later); save({...t, date:addDays(t.date>today()?t.date:today(),1), moved:(t.moved||0)+1, order:null})}
@@ -544,9 +778,9 @@ app.addEventListener('click', e => {
   if(d.add){
     const k = KINDS[d.add], o = {id:uid(), kind:d.add};
     if(k.f.some(f=>f.n==='date')) o.date = tab==='Money' ? (month===today().slice(0,7) ? today() : month+'-01') : day;
-    form(k.f, o, save, null, 'New '+ONE[d.add]);
+    form(k.f, o, n => save(normPay(n)), null, 'New '+ONE[d.add]);
   }
-  if(d.edit){const o=get(d.edit); form(KINDS[o.kind].f, o, save, ()=>remove(o.id), 'Edit '+ONE[o.kind])}
+  if(d.edit) editItem(d.edit);
   if(d.block){
     const b = blocks(), old = b.find(x=>x.id===d.block);
     form(KINDS.routine.f, old || {id:uid(),done:false}, n=>saveDay([...b.filter(x=>x.id!==n.id), n]),
@@ -558,6 +792,17 @@ app.addEventListener('click', e => {
   }
   if('restore' in d) document.getElementById('restore').click();
   if('signin' in d){ tab='Routine'; scrollTo(0,0); render(); app.querySelector('#sync input[name=email]')?.focus() }
+  if('unlockBio' in d) unlockBio();
+  if('lockBio' in d) enableBio();
+  if('lockPin' in d) pinDialog();
+  if('lockOff' in d && confirm('Turn off the app lock on this device?')){ saveLock(null); render() }
+  if('lockForgot' in d){
+    e.target.closest('.lockscreen').insertAdjacentHTML('beforeend', `<form id="forgot"><label><span>Account password for ${esc(session.user.email)}</span><input name="pw" type="password" autocomplete="current-password" required></label><button class="wide">Unlock and remove the lock</button></form>`);
+    e.target.closest('button').remove(); app.querySelector('#forgot input').focus();
+  }
+  if('notifOn' in d) enableNotifs();
+  if('notifOff' in d) disableNotifs();
+  if('notifTest' in d) testNotif();
   if('sync' in d) sync();
   if('syncOut' in d && sb) sb.auth.signOut();
   if('install' in d && installEv){ installEv.prompt(); installEv = null; render() }
@@ -567,35 +812,297 @@ app.addEventListener('change', e => {
   const t = e.target, d = t.dataset;
   if(t.id==='day'){day = t.value || today(); render()}
   if(t.id==='restore') restore(t);
+  if(d.rem) saveRem({[d.rem]: t.checked});
+  if(d.quiet!==undefined){ const q = remCfg().quiet.slice(); q[+d.quiet] = t.value || q[+d.quiet]; saveRem({quiet:q}) }
+  if(d.lockAfter!==undefined && lockCfg){ saveLock({...lockCfg, after:+t.value}); toast('Saved.') }
   if(d.tick) saveDay(blocks().map(x=>x.id===d.tick?{...x,done:t.checked}:x));
   if(d.habit){const h=get(d.habit); save({...h, days: t.checked ? [...new Set([...(h.days||[]),day])] : (h.days||[]).filter(x=>x!==day)})}
   if(d.status) setStatus(get(d.status), t.value);
-  if(d.check){const o=get(d.check); o.kind==='task' ? save({...o,done:t.checked,doneOn:t.checked?today():null}) : setStatus(o, DONE[o.kind][t.checked?0:1])}
+  if(d.check){const o=get(d.check); o.kind==='task' ? setDone(o, t.checked) : setStatus(o, DONE[o.kind][t.checked?0:1])}
 });
 app.addEventListener('toggle', e => { const k = e.target.dataset?.fold; if(k) e.target.open ? openFolds.add(k) : openFolds.delete(k) }, true);
 app.addEventListener('submit', e => {
   if(e.target.id==='sync'){ e.preventDefault(); return signIn(e.target) }
+  if(e.target.id==='pinform'){ e.preventDefault(); return tryPin(e.target) }
+  if(e.target.id==='forgot'){
+    e.preventDefault(); const f = e.target;
+    return sb.auth.signInWithPassword({email:session.user.email, password:f.pw.value}).then(({error}) => {
+      if(error) return lockMsg('That password is not right.');
+      saveLock(null); unlock(); toast('Lock removed. Set it up again in Routine.');
+    });
+  }
   if(e.target.id!=='quick') return;
   e.preventDefault();
   const title = String(new FormData(e.target).get('title')).trim(); if(!title) return;
-  const priority = e.submitter?.value || 'Normal';
+  const priority = e.submitter?.value || 'Normal', pay = String(new FormData(e.target).get('pay') || '');
   e.target.reset();
-  save({id:uid(), kind:'task', title, priority, date:day});
+  const o = {id:uid(), kind:'task', title, priority, date:day, ...(pay && {pay})};
+  pay ? form(KINDS.task.f, o, n => save(normPay(n)), null, 'New paid task') : save(o);   // paid work needs its budget first
 });
+
+/* ---------- app lock: fingerprint, face or phone screen lock, or a PIN. Per device. ---------- */
+const LOCK_KEY = 'myday:lock';
+let lockCfg = readJSON(LOCK_KEY, null), locked = !!lockCfg, hiddenAt = 0, lockBusy = false, bioOK = false;
+const b64 = u => btoa(String.fromCharCode(...new Uint8Array(u))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+const unb64 = s => Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')), c => c.charCodeAt(0));
+const rnd = n => crypto.getRandomValues(new Uint8Array(n));
+const saveLock = c => { lockCfg = c; try { c ? localStorage.setItem(LOCK_KEY, JSON.stringify(c)) : localStorage.removeItem(LOCK_KEY) } catch {} };
+const pinHash = async (pin, salt, iter) => b64(await crypto.subtle.deriveBits({name:'PBKDF2', hash:'SHA-256', salt, iterations:iter},
+  await crypto.subtle.importKey('raw', new TextEncoder().encode(pin), 'PBKDF2', false, ['deriveBits']), 256));
+const lockMsg = t => { const e = document.getElementById('lockmsg'); if(e) e.textContent = t };
+
+function showLock(){
+  const bio = !!lockCfg.cred, pin = !!lockCfg.pin;
+  app.innerHTML = `<div class="login card lockscreen"><img class="logo" src="icon.svg" alt="" width="56" height="56"><h1>My Day is locked</h1>
+    <p class="sub">${bio ? 'Use your fingerprint, face or phone screen lock.' : 'Enter your PIN to open it.'}</p>
+    ${bio ? `<button class="main wide" data-unlock-bio>${ic('lock',18)}Unlock</button>` : ''}
+    ${pin ? `<form id="pinform"><label><span>${bio ? 'Or enter your PIN' : 'PIN'}</span><input name="pin" type="password" inputmode="numeric" autocomplete="off" minlength="4" maxlength="12" required></label>
+      <button class="${bio ? '' : 'main '}wide">Unlock with PIN</button></form>` : ''}
+    <p class="msg" role="alert" id="lockmsg"></p>
+    ${session ? `<button class="linkbtn" data-lock-forgot>Can't unlock? Use your account password</button>` : ''}</div>`;
+}
+function lock(){ if(!lockCfg) return; locked = true; if(dlg.open) dlg.close(); showLock(); if(lockCfg.cred) setTimeout(unlockBio, 250) }
+function unlock(){ locked = false; hiddenAt = 0; render() }
+async function unlockBio(){
+  if(!lockCfg?.cred || lockBusy || !locked) return;
+  lockBusy = true;
+  try {
+    await navigator.credentials.get({publicKey:{challenge:rnd(32), allowCredentials:[{type:'public-key', id:unb64(lockCfg.cred), transports:['internal']}], userVerification:'required', timeout:60000}});
+    unlock();
+  } catch(e) { lockMsg(e.name==='NotAllowedError' ? 'Not unlocked. Tap Unlock to try again.' : 'Could not unlock: '+errMsg(e)) }
+  finally { lockBusy = false }
+}
+async function tryPin(f){
+  const c = lockCfg, now = Date.now();
+  if(c.until > now) return lockMsg(`Too many tries. Wait ${Math.ceil((c.until-now)/1000)} seconds.`);
+  const ok = await pinHash(f.pin.value, unb64(c.pin.s), c.pin.i) === c.pin.h;
+  if(ok){ saveLock({...c, fails:0, until:0}); return unlock() }
+  const fails = (c.fails||0)+1; saveLock({...c, fails: fails>=5 ? 0 : fails, until: fails>=5 ? now+30000 : 0});
+  f.pin.value = ''; lockMsg(fails>=5 ? 'Too many tries. Wait 30 seconds.' : 'Wrong PIN.');
+}
+async function enableBio(){
+  try {
+    const cred = await navigator.credentials.create({publicKey:{rp:{name:'My Day'}, user:{id:rnd(16), name:'my-day', displayName:'My Day'}, challenge:rnd(32),
+      pubKeyCredParams:[{type:'public-key',alg:-7},{type:'public-key',alg:-257}],
+      authenticatorSelection:{authenticatorAttachment:'platform', userVerification:'required', residentKey:'discouraged'}, timeout:60000}});
+    saveLock({after:60, ...lockCfg, cred:b64(cred.rawId)}); toast('Locked with your phone security.'); render();
+  } catch(e) { toast(e.name==='NotAllowedError' ? 'Cancelled.' : 'Could not set that up: '+errMsg(e), true) }
+}
+function pinDialog(){
+  dlg.innerHTML = `<form method="dialog" aria-labelledby="dlgt"><h3 id="dlgt">${lockCfg?.pin ? 'Change PIN' : 'Set a PIN'}</h3>
+    <div class="fields"><label><span>New PIN (4 to 12 digits)</span><input name="a" type="password" inputmode="numeric" pattern="[0-9]{4,12}" autocomplete="off" required></label>
+    <label><span>Type it again</span><input name="b" type="password" inputmode="numeric" pattern="[0-9]{4,12}" autocomplete="off" required></label></div>
+    <p class="msg" id="pinmsg" role="alert"></p><div class="actions"><button class="main" value="ok">Save PIN</button><button value="x" formnovalidate>Cancel</button></div></form>`;
+  const f = dlg.querySelector('form'); dlg.returnValue = '';
+  f.addEventListener('submit', async e => {
+    if(e.submitter?.value!=='ok') return;
+    e.preventDefault();
+    if(f.a.value !== f.b.value) return f.querySelector('#pinmsg').textContent = 'The two PINs do not match.';
+    const s = rnd(16); saveLock({after:60, ...lockCfg, pin:{s:b64(s), h:await pinHash(f.a.value, s, 150000), i:150000}, fails:0, until:0});
+    dlg.close('done'); toast('PIN saved.');
+  });
+  dlg.onclose = () => render(); dlg.showModal();
+}
+const AFTER = [[0,'right away'],[60,'1 minute'],[300,'5 minutes'],[900,'15 minutes']];
+function lockCard(){
+  const c = lockCfg;
+  return `<div class="card account" id="lockcard"><h3>App lock</h3>
+    <p>${c ? 'On for this device.' + (c.cred ? ' Opens with your fingerprint, face or phone screen lock.' : '') + (c.pin ? ' A PIN is set.' : '')
+      : 'Ask for your fingerprint, face, or phone screen lock (PIN, pattern or password) whenever the app opens. Set it up on each device you use.'}</p>
+    <div class="btns">${bioOK ? `<button data-lock-bio>${ic('lock',18)}${c?.cred ? 'Set up again' : 'Use fingerprint or screen lock'}</button>` : ''}
+      <button data-lock-pin>${c?.pin ? 'Change PIN' : 'Use a PIN'}</button>${c ? `<button class="danger" data-lock-off>Turn off</button>` : ''}</div>
+    ${c ? `<label class="lockafter"><span>Lock again after the app has been away for</span><select data-lock-after aria-label="Lock after">${AFTER.map(([s,l])=>`<option value="${s}" ${(c.after??60)===s?'selected':''}>${l}</option>`).join('')}</select></label>` : ''}
+    ${bioOK ? '' : '<p class="hint">Fingerprint or screen lock is not available in this browser, so use a PIN.</p>'}
+    <p class="hint">This keeps someone who picks up your unlocked phone out of the app. It is not encryption, so keep your phone's own screen lock on too.</p></div>`;
+}
+
+/* ---------- reminders: nudges, several times, for anything you set and have not done ---------- */
+// The plan below is rebuilt from your data every time, so finishing something cancels its remaining nudges.
+const REM0 = {on:false, tasks:true, timetable:true, habits:true, money:true, quiet:['23:00','05:00']};
+const remCfg = () => ({...REM0, ...(get('settings')?.rem || {})});
+const saveRem = p => save({...(get('settings') || {id:'settings', kind:'settings'}), rem:{...remCfg(), ...p}});
+const atMs = (d, hm) => new Date(d+'T'+hm+':00').getTime();
+const inQuiet = (ms, [a,b]) => { const d = new Date(ms), m = d.getHours()*60+d.getMinutes(), x = mins(a), y = mins(b); return x<=y ? m>=x && m<y : m>=x || m<y };
+const daysBetween = (a, b) => Math.round((new Date(b+'T12:00') - new Date(a+'T12:00'))/864e5);
+const TASK_SLOTS = {Urgent:['09:00','12:00','15:00','18:00','21:00'], Normal:['10:00','15:00','19:00'], Low:['18:00']};
+const OVERDUE_SLOTS = ['09:00','18:00'];
+const DUE = {   // when to nudge about things with a due date: the day before, on the day (twice), then every day while overdue
+  bill:    {cat:'money', open:x=>x.status!=='Paid',     pre:[['17:00']], on:['09:00','17:00'], over:'10:00', tab:'Money', say:'Bill'},
+  payment: {cat:'money', open:x=>x.status!=='Received', pre:[],          on:['10:00'],         over:'10:00', tab:'Money', say:'Client payment'},
+  revision:{cat:'tasks', open:x=>x.status!=='Sent',     pre:[['17:00']], on:['09:00','15:00'], over:'09:00', tab:'Today', say:'Revision'}
+};
+const list4 = l => l.slice(0,4).join(' · ') + (l.length>4 ? ` and ${l.length-4} more` : '');
+
+function buildReminders({now=Date.now(), from=now-10*6e4, days=7}={}){
+  const R = remCfg(), out = [], t0 = iso(new Date(now)), end = now + days*864e5, dates = daysIn(t0, addDays(t0, days));
+  // explicit = a time you chose yourself, so quiet hours do not hide it
+  const add = (key, at, title, body='', tab='Today', explicit=false) => {
+    if(at < from || at > end || (!explicit && inQuiet(at, R.quiet))) return;
+    out.push({key, at, title, body:String(body).slice(0,180), tab});
+  };
+  if(R.tasks){
+    const open = of('task').filter(t => !t.done), timed = t => t.time && t.date >= t0;
+    open.filter(timed).forEach(t => { const a = atMs(t.date, t.time);
+      [[-30,'Coming up in 30 minutes'],[0,'Due now'],[30,'Still not done'],[120,'Still not done, 2 hours late']].forEach(([m,l],i) => add(`task-${t.id}-${i}`, a+m*6e4, `${l}: ${t.title}`, t.priority==='Urgent' ? 'Urgent' : '', 'Today', true)) });
+    const plain = open.filter(t => !timed(t)), slots = [...new Set([...OVERDUE_SLOTS, ...Object.values(TASK_SLOTS).flat()])].sort();
+    for(const d of dates) for(const s of slots){
+      const l = plain.filter(t => t.date===d ? (TASK_SLOTS[t.priority] || TASK_SLOTS.Normal).includes(s) : t.date < d && OVERDUE_SLOTS.includes(s));
+      if(!l.length) continue;
+      const late = l.filter(t => t.date < d).length;
+      add(`tasks-${d}-${s.slice(0,2)}`, atMs(d,s), l.length===1 ? `Not done yet: ${l[0].title}` : `${l.length} tasks not done yet`, list4(l.map(t=>t.title)) + (late ? ` (${late} overdue)` : ''));
+    }
+  }
+  if(R.timetable) for(const d of [t0, addDays(t0,1)]) for(const b of blocksOf(d)){
+    if(b.done || !b.start || !b.end) continue;
+    const s = atMs(d, b.start); let e = atMs(d, b.end); if(e <= s) e += 864e5;
+    add(`blk-${d}-${b.id}-s`, s, `Now: ${b.title}`, `${fmtTime(b.start)} to ${fmtTime(b.end)}`);
+    add(`blk-${d}-${b.id}-e1`, e+15*6e4, `Did you finish ${b.title}?`, 'Tick it off in your timetable.');
+    add(`blk-${d}-${b.id}-e2`, e+60*6e4, `Still not ticked: ${b.title}`, 'Tick it off or move on.');
+  }
+  if(R.habits) for(const d of [t0, addDays(t0,1)]){
+    const left = of('habit').filter(h => !(h.days||[]).includes(d));
+    left.filter(h => h.time).forEach(h => { const a = atMs(d, h.time);
+      add(`hab-${h.id}-${d}-0`, a, `Time for ${h.title}`, '', 'Today', true); add(`hab-${h.id}-${d}-1`, a+30*6e4, `Still not done: ${h.title}`, '', 'Today', true) });
+    const plain = left.filter(h => !h.time);
+    if(plain.length) ['20:00','22:00'].forEach(s => add(`habits-${d}-${s.slice(0,2)}`, atMs(d,s), `${plain.length} habit${plain.length>1?'s':''} left today`, list4(plain.map(h=>h.title))));
+  }
+  for(const [kind, r] of Object.entries(DUE)) if(R[r.cat]) for(const x of of(kind)){
+    if(!x.date || !r.open(x)) continue;
+    const amt = x.amount ? ` (${x.currency} ${num(x.amount)})` : '', name = `${r.say}: ${x.title}${amt}`;
+    for(const d of dates){
+      if(r.pre.some(([s]) => d===addDays(x.date,-1))) r.pre.forEach(([s]) => add(`due-${x.id}-${d}-${s.slice(0,2)}`, atMs(d,s), name+' is due tomorrow', '', r.tab));
+      if(d===x.date) r.on.forEach(s => add(`due-${x.id}-${d}-${s.slice(0,2)}`, atMs(d,s), name+' is due today', '', r.tab));
+      if(d > x.date) add(`due-${x.id}-${d}-${r.over.slice(0,2)}`, atMs(d,r.over), name+' is overdue', 'Due '+fmtDate(x.date), r.tab);
+    }
+  }
+  if(R.money) for(const t of of('task')){   // finished but not fully paid: ask again, daily for a week, then weekly
+    if(!t.done || !t.pay || t.pay==='paid' || t.pay==='retainer') continue;
+    const p = payInfo(t);
+    for(const d of dates){ const n = daysBetween(t.doneOn || t0, d);
+      if(n >= 1 && (n <= 7 || n % 7 === 0)) add(`pay-${t.id}-${d}`, atMs(d,'11:00'), `Waiting for payment: ${t.title}`, p.budget ? `${money(p.left ?? p.budget, p.b)} still due` : '', 'Money') }
+  }
+  return out.sort((x,y) => x.at - y.at);
+}
+
+/* ---- showing them on this device (while the app is open) ---- */
+const FIRED = 'myday:fired';
+const notifOK = () => 'Notification' in window && Notification.permission==='granted' && remCfg().on;
+async function show(r){
+  const o = {body:r.body, tag:r.key, icon:'icon-192.png', badge:'icon-192.png', data:{tab:r.tab}};
+  try { const reg = await navigator.serviceWorker?.ready; if(reg) return await reg.showNotification(r.title, o) } catch {}
+  try { new Notification(r.title, o) } catch {}
+}
+function tickReminders(now=Date.now()){
+  if(!notifOK()) return;
+  const fired = readJSON(FIRED, {});
+  const due = buildReminders({now}).filter(r => r.at <= now && !fired[r.key]).slice(0, 6);
+  if(!due.length) return;
+  due.forEach(r => { fired[r.key] = r.at; show(r) });
+  Object.keys(fired).forEach(k => { if(now - fired[k] > 3*864e5) delete fired[k] });
+  try { localStorage.setItem(FIRED, JSON.stringify(fired)) } catch {}
+}
+
+/* ---- reaching a closed phone: background push through your Supabase project (optional) ---- */
+let pushState = 'off', remoteState = 'unknown', lastSig = null;
+async function pushSub(){
+  if(!(sb && session && CFG.vapidKey && 'PushManager' in window && notifOK())) return 'off';
+  try {
+    const reg = await navigator.serviceWorker.ready, key = unb64(CFG.vapidKey);
+    let s = await reg.pushManager.getSubscription();
+    if(s){ const k = new Uint8Array(s.options.applicationServerKey || []); if(k.length!==key.length || k.some((v,i) => v!==key[i])){ await s.unsubscribe(); s = null } }
+    s = s || await reg.pushManager.subscribe({userVisibleOnly:true, applicationServerKey:key});
+    const j = s.toJSON(), {error} = await sb.from('push_subs').upsert({user_id:session.user.id, endpoint:j.endpoint, sub:j}, {onConflict:'user_id,endpoint'});
+    if(error) throw error;
+    return 'ok';
+  } catch(e) { return 'err:' + errMsg(e) }
+}
+// Send the coming week's plan to the server; it delivers each one at its time, so it also works with the app closed.
+async function scheduleRemote(){
+  if(!sb || !session) return;
+  const now = Date.now(), list = remCfg().on ? buildReminders({now, from:now-10*6e4}).slice(0,250) : [];
+  const sig = list.filter(r => r.at > now).map(r => [r.key, r.at, r.title, r.body].join('|')).join('\n');
+  if(sig === lastSig) return;
+  const {error} = await sb.rpc('replace_reminders', {rows:list});
+  if(error){ remoteState = /replace_reminders|schema cache|PGRST202|does not exist/i.test(errMsg(error)+(error.code||'')) ? 'missing' : 'error'; return }
+  lastSig = sig; remoteState = 'ok';
+}
+async function enableNotifs(){
+  if(!('Notification' in window)) return toast('This browser cannot show notifications.', true);
+  const p = await Notification.requestPermission();
+  if(p!=='granted') return toast(p==='denied' ? 'Notifications are blocked. Allow them for this site in your browser settings.' : 'Notifications were not allowed.', true);
+  saveRem({on:true}); pushState = await pushSub(); softRender(); tickReminders(); toast('Notifications are on.');
+}
+async function disableNotifs(){
+  saveRem({on:false});
+  try { const s = await (await navigator.serviceWorker?.ready)?.pushManager?.getSubscription();
+    if(s){ const ep = s.endpoint; await s.unsubscribe(); if(sb && session) await sb.from('push_subs').delete().eq('endpoint', ep) } } catch {}
+  pushState = 'off'; render();
+}
+async function testNotif(){
+  await show({title:'My Day test', body:'Notifications work on this device.', key:'test-here', tab:'Routine'});
+  if(sb && session && pushState==='ok' && remoteState!=='missing'){
+    const {error} = await sb.from('reminders').upsert({key:'test-'+Date.now(), at:Date.now(), title:'My Day test, from the server', body:'Background alerts work, even with the app closed.', tab:'Routine'}, {onConflict:'user_id,key'});
+    return toast(error ? 'Server test failed: '+errMsg(error) : 'Sent. A second one arrives from the server within a minute.', !!error);
+  }
+  toast('Test sent.');
+}
+function notifCard(){
+  const R = remCfg(), supported = 'Notification' in window, perm = supported ? Notification.permission : 'unsupported';
+  const ios = /iphone|ipad|ipod/i.test(navigator.userAgent) && !navigator.standalone;
+  let body;
+  if(!supported || ios) body = `<p>${ios ? 'On iPhone, first add this app to your Home Screen (Share, then Add to Home Screen) and open it from there. Then come back here.' : 'This browser cannot show notifications.'}</p>`;
+  else if(perm==='denied') body = '<p>Notifications are blocked for this site. Allow them in your browser or phone settings, then reload.</p>';
+  else if(!R.on || perm!=='granted') body = `<p>Get reminders, several times, for anything you set and have not done. ${R.on ? 'They are on for your account, but this device has not allowed them yet.' : ''}</p>
+    <div class="btns"><button class="main" data-notif-on>${ic('bell',18)}Turn on notifications</button></div>`;
+  else {
+    const bg = session && remoteState==='missing' ? 'Server part not set up yet: run the latest schema.sql in Supabase, then reload. Until then alerts only arrive while the app is open.'
+      : !(CFG.vapidKey && session) ? 'While the app is open, in the background or installed. For alerts when it is fully closed, set up background alerts (see the README).'
+      : pushState==='ok' ? 'Background alerts are on: they also arrive when the app is closed.'
+      : pushState.startsWith('err') ? 'Background alerts could not start here: '+esc(pushState.slice(4)) : 'Background alerts are starting…';
+    const chk = (k, l) => `<label class="chk2"><input type="checkbox" data-rem="${k}" ${R[k]?'checked':''}>${l}</label>`;
+    body = `<p>On for this device. ${bg}</p>
+      <div class="chks">${chk('tasks','Tasks and revisions')}${chk('timetable','Timetable')}${chk('habits','Habits')}${chk('money','Bills and payments')}</div>
+      <div class="quiet"><span>Quiet hours</span><input type="time" data-quiet="0" value="${R.quiet[0]}" aria-label="Quiet from"><span>to</span><input type="time" data-quiet="1" value="${R.quiet[1]}" aria-label="Quiet until"></div>
+      <div class="btns"><button data-notif-test>Send a test</button><button class="danger" data-notif-off>Turn off</button></div>
+      <details class="fold"><summary>What you will get</summary><ul class="hint rules"><li>Tasks: several nudges through the day until done (Urgent more often). Tasks with a time: 30 minutes before, at the time, then 30 minutes and 2 hours after. Overdue: every morning and evening.</li>
+      <li>Timetable: when a block starts, and twice after it ends if you have not ticked it.</li><li>Habits: at the time you set on the habit, again 30 minutes later, plus an evening check at 8 and 10 pm.</li>
+      <li>Bills, client payments, revisions: the day before, on the day, then every day while overdue. Finished jobs that are not paid: daily for a week, then weekly.</li>
+      <li>Quiet hours silence the automatic nudges. Times you choose yourself are never silenced.</li></ul></details>`;
+  }
+  return `<div class="card account" id="notif"><h3>Notifications</h3>${body}</div>`;
+}
 
 /* ---------- start ---------- */
 loadState();
 try {   // first run only: start with the default habits. Deleting them later never brings them back.
   if(!localStorage.getItem('myday:seeded')){ localStorage.setItem('myday:seeded','1'); if(!items.length){ items = DEFAULTS.map(asSeed); write() } }
 } catch {}
-render();
+{ const q = new URLSearchParams(location.search).get('tab'); if(q && Object.hasOwn(VIEWS, q)) tab = q }
+navigator.serviceWorker?.addEventListener('message', e => { const q = e.data?.tab; if(q && Object.hasOwn(VIEWS, q) && !locked){ tab = q; render() } });
+render(); ensureRetainers();
+tickReminders(); setInterval(tickReminders, 20000);
+if(locked && lockCfg.cred) setTimeout(unlockBio, 400);
+if(window.PublicKeyCredential?.isUserVerifyingPlatformAuthenticatorAvailable) PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable().then(v => { bioOK = v; softRender() }).catch(()=>{});
 initSync();
+ensureRate();   // keeps the PKR/USD rate fresh when online
 navigator.storage?.persist?.();   // ask the browser not to clear this data when space runs low
 
 addEventListener('storage', e => { if((e.key===KEY || e.key===META) && !dlg.open){ loadState(); render() } });   // another tab changed it
-setInterval(()=>{ if(tab==='Today' && !dlg.open && !document.activeElement?.matches('input,select')) render() }, 60000);
+// The day changes at 12:00 am on this device's clock. If the app was left open past midnight, move "today" along.
+let lastToday = today();
+function rollover(){
+  const t = today(); if(t===lastToday) return;
+  if(day===lastToday) day = t;
+  if(month===lastToday.slice(0,7)) month = t.slice(0,7);
+  lastToday = t; ensureRetainers(); render();
+}
+setInterval(()=>{ rollover(); if(tab==='Today' && !dlg.open && !document.activeElement?.matches('input,select')) render() }, 60000);
 setInterval(sync, 5*60000);
-document.addEventListener('visibilitychange', () => { if(!document.hidden) sync() });
+document.addEventListener('visibilitychange', () => {
+  if(document.hidden){ hiddenAt = Date.now(); return }
+  if(lockCfg && !locked && hiddenAt && Date.now()-hiddenAt >= (lockCfg.after ?? 60)*1000) lock();
+  rollover(); sync(); tickReminders();
+});
 addEventListener('online', sync);
 addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEv = e; if(tab==='Routine') render() });
 if('serviceWorker' in navigator && (location.protocol==='https:' || location.hostname==='localhost'))
