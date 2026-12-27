@@ -1,4 +1,4 @@
-/* My Day: vanilla JS, no build step, no server. Data stays in this browser. */
+/* My Day: vanilla JS, no build step. Saves on this device; syncs to your own Supabase project if you sign in. */
 const app = document.getElementById('app'), dlg = document.getElementById('dlg');
 let items = [], tab = 'Today', day = iso(new Date()), month = day.slice(0, 7);
 let skip = 0, installEv, toastTimer;
@@ -69,27 +69,184 @@ const DONE = {revision:['Sent','Pending'], payment:['Received','Pending'], bill:
 const FIN = {revision:'Sent', payment:'Received', bill:'Paid', learn:'Done'};
 const isDone = o => o.kind==='task' ? !!o.done : !!FIN[o.kind] && o.status===FIN[o.kind];
 
-/* ---------- saving and loading ---------- */
-const KEY = 'myday:items';
-const read = () => { try { const a = JSON.parse(localStorage.getItem(KEY)); return Array.isArray(a) ? a : [] } catch { return [] } };
-const write = () => { try { localStorage.setItem(KEY, JSON.stringify(items)); return true } catch { return false } };
+/* ---------- saving: always on this device first, then synced if you sign in ---------- */
+const KEY = 'myday:items', META = 'myday:sync';
+let tomb = [], dirty = new Set(), pullTs = -1, owner = '', lastU = 0;   // deleted items, ids not yet uploaded, last pull time, account
+const stamp = () => (lastU = Math.max(Date.now(), lastU + 1));          // every change gets a rising timestamp; the newest edit wins
+const readJSON = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d } catch { return d } };
 const FULL = "Not saved: this browser's storage is full or blocked.";
 
-// Everything lives in this browser. A failed write is undone so the screen never shows something that was not kept.
+function write(){
+  const keys = [KEY, META], prev = keys.map(k => localStorage.getItem(k));
+  try {
+    localStorage.setItem(KEY, JSON.stringify(items));
+    localStorage.setItem(META, JSON.stringify({tomb, dirty:[...dirty], pull:pullTs, owner}));
+    return true;
+  } catch {
+    try { keys.forEach((k,i) => prev[i]===null ? localStorage.removeItem(k) : localStorage.setItem(k, prev[i])) } catch {}
+    return false;
+  }
+}
+// Run a change; if it cannot be stored, undo it so the screen never shows something that was not kept.
+function commit(fn){
+  const snap = [items, tomb, new Set(dirty)];
+  fn();
+  if(write()) return true;
+  [items, tomb, dirty] = snap; toast(FULL, true); return false;
+}
+function loadState(){
+  const a = readJSON(KEY, []), m = readJSON(META, {});
+  items = Array.isArray(a) ? a : []; tomb = Array.isArray(m.tomb) ? m.tomb : [];
+  dirty = new Set(Array.isArray(m.dirty) ? m.dirty : []); pullTs = typeof m.pull==='number' ? m.pull : -1; owner = m.owner || '';
+  let fix = false;
+  items.forEach(o => {   // items saved before sync existed have no timestamp
+    if(o._u!==undefined) return;
+    fix = true;
+    if(/^default-\d+$/.test(o.id) && !(o.days||[]).length){ o._u = 0; o._seed = true } else o._u = stamp();
+  });
+  if(fix) write();
+}
 function saveMany(list){
   if(!list.length) return true;
-  const before = items, next = items.slice();
-  list.forEach(o => { const i = next.findIndex(x=>x.id===o.id); i<0 ? next.push(o) : next[i]=o });
-  items = next;
-  const ok = write();
-  if(!ok){ items = before; toast(FULL, true) }
-  render(); return ok;
+  const ok = commit(() => {
+    const next = items.slice(), at = new Map(next.map((o,i) => [o.id,i])), ids = new Set(list.map(o => o.id));
+    tomb = tomb.filter(t => !ids.has(t.id));
+    for(const o of list){
+      const {_seed, _del, ...rest} = o, n = {...rest, _u:stamp()}, i = at.get(o.id);
+      if(i===undefined){ at.set(o.id, next.length); next.push(n) } else next[i] = n;
+      dirty.add(o.id);
+    }
+    items = next;
+  });
+  render(); if(ok) syncSoon();
+  return ok;
 }
 const save = o => saveMany([o]);
 function remove(id){
-  const before = items; items = items.filter(i=>i.id!==id);
-  if(!write()){ items = before; toast(FULL, true) }
-  render();
+  const o = get(id); if(!o) return;
+  const ok = commit(() => { items = items.filter(i => i.id!==id); tomb = [...tomb.filter(t => t.id!==id), {id, kind:o.kind, _u:stamp(), _del:true}]; dirty.add(id) });
+  render(); if(ok) syncSoon();
+}
+
+/* ---------- optional sync with your own Supabase project ---------- */
+const CFG = window.CONFIG || {};
+const configured = !!(CFG.url && CFG.anonKey && !/YOUR-/.test(CFG.url + CFG.anonKey));
+let sb, session, syncing = false, again = false, syncTimer;
+const st = {s: configured ? 'out' : 'off', at: 0, err: ''};
+const softRender = () => { if(!document.activeElement?.matches?.('#sync input')) render() };   // never wipe a half-typed sign-in form
+
+function setSt(s, err=''){
+  const wasErr = st.s==='err';
+  st.s = s; st.err = err; if(s==='ok') st.at = Date.now();
+  if(wasErr !== (s==='err')) softRender();
+  const e = document.getElementById('syncline'); if(e) e.innerHTML = syncLine();
+}
+const syncSoon = () => { clearTimeout(syncTimer); if(sb && session) syncTimer = setTimeout(sync, 1200) };
+const errMsg = e => e?.message || String(e);
+
+async function sync(){
+  if(!sb || !session) return;
+  if(syncing){ again = true; return }
+  if(!navigator.onLine) return setSt('offline');
+  syncing = true; setSt('busy');
+  let changed = false;
+  try {
+    const user_id = session.user.id;
+    // 1. Pull what changed elsewhere. The newest edit of each item wins; deletions arrive as markers.
+    const since = pullTs < 0 ? -1 : pullTs - 36e5, rows = [];
+    for(let from=0;;from+=1000){
+      const r = await sb.from('items').select('id,kind,data,u,del').gt('u', since).order('u').order('id').range(from, from+999);
+      if(r.error) throw r.error;
+      rows.push(...r.data); if(r.data.length<1000) break;
+    }
+    const byId = new Map(items.map(o => [o.id,o])), dead = new Map(tomb.map(o => [o.id,o]));
+    let maxU = pullTs;
+    for(const r of rows){
+      maxU = Math.max(maxU, r.u);
+      const l = byId.get(r.id) || dead.get(r.id);
+      if(l && !l._seed && r.u <= (l._u ?? 0)) continue;           // ours is newer or the same
+      changed = true; dirty.delete(r.id);
+      if(r.del){ byId.delete(r.id); dead.set(r.id, {id:r.id, kind:r.kind, _u:r.u, _del:true}) }
+      else { dead.delete(r.id); byId.set(r.id, {...r.data, id:r.id, kind:r.kind, _u:r.u}) }   // set() keeps an existing item's position
+    }
+    items = [...byId.values()];
+    tomb = [...dead.values()].filter(t => dirty.has(t.id) || Date.now() - t._u < 400*864e5);   // forget old deletions after a year
+    pullTs = maxU;
+    // 2. Push this device's unsent changes.
+    const mine = new Map([...items, ...tomb].map(o => [o.id,o])), sent = new Map(), out = [];
+    for(const id of [...dirty]){
+      const o = mine.get(id); if(!o){ dirty.delete(id); continue }
+      sent.set(id, o._u);
+      if(o._del) out.push({user_id, id, kind:o.kind, data:{}, u:o._u, del:true});
+      else { const {id:_i, kind, _u, _seed, ...data} = o; out.push({user_id, id, kind, data, u:_u, del:false}) }
+    }
+    for(let n=0; n<out.length; n+=200){
+      const r = await sb.from('items').upsert(out.slice(n, n+200), {onConflict:'user_id,id'});
+      if(r.error) throw r.error;
+    }
+    const now = new Map([...items, ...tomb].map(o => [o.id,o]));
+    sent.forEach((u,id) => { if(now.get(id)?._u === u) dirty.delete(id) });   // edited again meanwhile: stays queued
+    if(!write()) toast(FULL, true);
+    setSt('ok');
+  } catch(e) {
+    write(); setSt('err', errMsg(e));
+  } finally {
+    syncing = false;
+    if(changed) softRender();
+    if(again){ again = false; syncSoon() }
+  }
+}
+function onSignedIn(){
+  const id = session.user.id;
+  if(owner !== id){   // first time this account is used on this device: upload everything that is here
+    owner = id; pullTs = -1;
+    items.forEach(o => { if(!o._seed) dirty.add(o.id) }); tomb.forEach(t => dirty.add(t.id));
+    write();
+  }
+  sync();
+}
+// Pinned version with an integrity hash. Loaded only when sync is set up, so it can never slow down or break opening the app.
+const LIB = ['https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js', 'sha384-0w2KAL2YHP6wKOkUDzkCDGgVvfmHnj02DHeQ6XcHOgTfFsGyonKOpShMH1x6nk9o'];
+const loadLib = () => new Promise(done => {
+  if(window.supabase) return done(true);
+  const s = document.createElement('script');
+  s.src = LIB[0]; s.integrity = LIB[1]; s.crossOrigin = 'anonymous';
+  s.onload = () => done(true); s.onerror = () => done(false);
+  document.head.append(s);
+});
+async function initSync(){
+  if(!configured) return;
+  if(!await loadLib() || typeof supabase==='undefined'){ setSt('nolib'); return softRender() }
+  sb = supabase.createClient(CFG.url, CFG.anonKey);
+  sb.auth.onAuthStateChange((ev, s) => {
+    session = s;
+    setTimeout(() => { if(s) onSignedIn(); else setSt('out'); softRender() }, 0);   // not inside the callback: the library may deadlock
+  });
+}
+async function signIn(f){
+  const msg = f.querySelector('.msg'), btn = f.querySelector('button');
+  if(!sb) return msg.textContent = 'Sync is still loading. Try again in a moment.';
+  btn.disabled = true; msg.textContent = '';
+  const {error} = await sb.auth.signInWithPassword({email:f.email.value.trim(), password:f.password.value}).catch(error => ({error}));
+  btn.disabled = false;
+  if(error) return msg.textContent = errMsg(error);
+  document.activeElement?.blur(); render(); toast('Signed in. Syncing…');
+}
+const ago = t => { const m = Math.round((Date.now()-t)/6e4); return m<1 ? 'just now' : m<60 ? m+' min ago' : new Date(t).toLocaleString(undefined,{day:'numeric',month:'short',hour:'numeric',minute:'2-digit'}) };
+function syncLine(){
+  const who = `Signed in as <strong>${esc(session?.user?.email||'')}</strong>. `;
+  return who + (st.s==='busy' ? 'Syncing…' : st.s==='err' ? `Could not sync: ${esc(st.err)}. Your changes are safe on this device and will upload on the next try.`
+    : st.s==='offline' ? "Offline. Changes are saved on this device and will sync when you're back." : st.at ? 'Last synced '+ago(st.at)+'.' : 'Waiting to sync.');
+}
+function syncCard(){
+  if(!configured) return `<div class="card account" id="sync"><h3>Sync across devices</h3><p>Off. Your plans are saved only on this device. To keep one copy for your phone and your computer, follow the Sync steps in the README.</p></div>`;
+  if(st.s==='nolib') return `<div class="card account" id="sync"><h3>Sync across devices</h3><p>The sync library could not load, so the app is running on this device only. Check your connection and reload.</p></div>`;
+  if(!session) return `<form class="card account" id="sync"><h3>Sync across devices</h3><p>Sign in to keep one copy of your plans in your own Supabase project, shared by all your devices. Everything here is uploaded the first time you sign in.</p>
+    <label><span>Email</span><input type="email" name="email" autocomplete="email" required></label>
+    <label><span>Password</span><input type="password" name="password" autocomplete="current-password" required></label>
+    <p class="msg" role="alert"></p><button class="main">Sign in and sync</button></form>`;
+  return `<div class="card account" id="sync"><h3>Sync across devices</h3><p id="syncline">${syncLine()}</p>
+    <div class="btns"><button data-sync>${ic('arrow',18)}Sync now</button><button data-sync-out>${ic('out',18)}Sign out</button></div></div>`;
 }
 
 /* ---------- timetable ---------- */
@@ -212,6 +369,7 @@ const DEFAULTS = [
   ['Read Quran (at least one page)','Worship'],['Morning adhkar','Worship'],['Evening adhkar','Worship'],['Duha prayer','Worship'],['Give sadaqah, even something small','Worship'],
   ['Walk 20 minutes','Self care'],['Sleep on time','Self care'],['Read 10 pages','Learning']
 ].map(([title,group],i) => ({id:'default-'+i, kind:'habit', title, group, days:[]}));
+const asSeed = o => ({...o, _u:0, _seed:true});   // seeds never overwrite data from another device and are not uploaded until you change them
 
 /* ---------- grow ---------- */
 const IDEAS = ['Walk outside for 15 minutes, no phone','Call or message an old friend','Teach someone one thing you learned','Read 5 pages of a non-work book','Clear one small corner of your desk','Stretch for 5 minutes and drink water','Write down three things that went well','Cook or try something new','Sketch an idea just for fun','Spend 30 minutes with family, phones away','Message one old client to say hello','Try one new tool for 20 minutes'];
@@ -270,7 +428,9 @@ const VIEWS = {
   Routine(){
     return section('routine') + `<p class="note">Changes apply to days you have not edited or ticked yet.</p>
     <div class="head"><h2>Your data</h2></div>
-    <div class="card account"><p>Your plans are saved only in this browser, on this device. There is no account and no server. Download a backup now and then, because clearing your browser data erases them.</p>
+    ${syncCard()}
+    <div class="head"><h2>Backup</h2></div>
+    <div class="card account"><p>Plans are always saved on this device first. A backup file is the safety net for years of data, so download one now and then.</p>
       <div class="btns"><button data-backup>${ic('download',18)}Download backup</button><button data-restore>${ic('upload',18)}Restore backup</button>
       <input type="file" id="restore" accept="application/json,.json" hidden>
       ${installEv?'<button data-install>Install app</button>':''}</div></div>`;
@@ -304,7 +464,7 @@ function render(){
   const ae = document.activeElement, q = app.querySelector('#quick input'), draft = q?.value, inQuick = ae===q;
   const fk = !inQuick && ae && app.contains(ae) ? focusKey(ae) : '';
   try {
-    app.innerHTML = `${header()}${VIEWS[tab]()}${navBar()}`;
+    app.innerHTML = `${st.s==='err'?`<p class="banner">${ic('alert',16)}Could not sync. Your changes are saved on this device. <button class="linkbtn inl" data-sync>Try again</button></p>`:''}${header()}${VIEWS[tab]()}${navBar()}`;
   } catch(e) {
     console.error(e);
     return fatal('Something went wrong', e.message, 'data-reload', 'Reload');
@@ -391,10 +551,12 @@ app.addEventListener('click', e => {
       old && (()=>saveDay(b.filter(x=>x.id!==old.id))), old ? 'Edit timetable block' : 'New timetable block');
   }
   if('backup' in d){
-    const url = URL.createObjectURL(new Blob([JSON.stringify(items,null,2)],{type:'application/json'})), a = document.createElement('a');
+    const url = URL.createObjectURL(new Blob([JSON.stringify(items.map(({_u,_seed,...o})=>o),null,2)],{type:'application/json'})), a = document.createElement('a');
     a.href = url; a.download = `myday-${today()}.json`; a.click(); setTimeout(()=>URL.revokeObjectURL(url), 1000);
   }
   if('restore' in d) document.getElementById('restore').click();
+  if('sync' in d) sync();
+  if('syncOut' in d && sb) sb.auth.signOut();
   if('install' in d && installEv){ installEv.prompt(); installEv = null; render() }
   if('reload' in d) location.reload();
 });
@@ -409,6 +571,7 @@ app.addEventListener('change', e => {
 });
 app.addEventListener('toggle', e => { const k = e.target.dataset?.fold; if(k) e.target.open ? openFolds.add(k) : openFolds.delete(k) }, true);
 app.addEventListener('submit', e => {
+  if(e.target.id==='sync'){ e.preventDefault(); return signIn(e.target) }
   if(e.target.id!=='quick') return;
   e.preventDefault();
   const title = String(new FormData(e.target).get('title')).trim(); if(!title) return;
@@ -418,15 +581,19 @@ app.addEventListener('submit', e => {
 });
 
 /* ---------- start ---------- */
-items = read();
+loadState();
 try {   // first run only: start with the default habits. Deleting them later never brings them back.
-  if(!localStorage.getItem('myday:seeded')){ localStorage.setItem('myday:seeded','1'); if(!items.length){ items = DEFAULTS.slice(); write() } }
+  if(!localStorage.getItem('myday:seeded')){ localStorage.setItem('myday:seeded','1'); if(!items.length){ items = DEFAULTS.map(asSeed); write() } }
 } catch {}
 render();
+initSync();
 navigator.storage?.persist?.();   // ask the browser not to clear this data when space runs low
 
-addEventListener('storage', e => { if(e.key===KEY && !dlg.open){ items = read(); render() } });   // another tab changed it
+addEventListener('storage', e => { if((e.key===KEY || e.key===META) && !dlg.open){ loadState(); render() } });   // another tab changed it
 setInterval(()=>{ if(tab==='Today' && !dlg.open && !document.activeElement?.matches('input,select')) render() }, 60000);
+setInterval(sync, 5*60000);
+document.addEventListener('visibilitychange', () => { if(!document.hidden) sync() });
+addEventListener('online', sync);
 addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEv = e; if(tab==='Routine') render() });
 if('serviceWorker' in navigator && (location.protocol==='https:' || location.hostname==='localhost'))
   addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(()=>{}));

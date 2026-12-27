@@ -1,9 +1,9 @@
 // My Day service worker: opens the app instantly and keeps it working offline.
-// Your data is never cached here, only the app files. There is no server: your data lives in the browser's own storage.
+// Your data is never cached here, only the app files. Your data is never cached here; it lives in the browser's storage and, if you sign in, your Supabase project (those calls go straight to the network).
 // Bump V when you change this file's strategy; normal file edits are picked up automatically (network first).
 const V = 'myday-v1';
-const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'manifest.json', 'icon.svg', 'icon-192.png', 'icon-512.png', 'apple-touch-icon.png'];
-const STATIC_3P = ['fonts.googleapis.com', 'fonts.gstatic.com'];
+const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'config.js', 'manifest.json', 'icon.svg', 'icon-192.png', 'icon-512.png', 'apple-touch-icon.png'];
+const STATIC_3P = ['fonts.googleapis.com', 'fonts.gstatic.com', 'cdn.jsdelivr.net'];
 
 self.addEventListener('install', e => e.waitUntil(
   caches.open(V).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())
@@ -22,7 +22,7 @@ const keep = (req, res) => {
 const networkFirst = req => fetch(req).then(res => keep(req, res)).catch(() =>
   caches.match(req, { ignoreSearch: true }).then(hit => hit || (req.mode === 'navigate' ? caches.match('index.html') : Response.error())));
 
-// Fonts rarely change: serve the saved copy, refresh it quietly in the background.
+// Fonts and the Supabase library rarely change: serve the saved copy, refresh it quietly in the background.
 const staleWhileRevalidate = req => caches.match(req).then(hit => {
   const net = fetch(req).then(res => keep(req, res)).catch(() => hit || Response.error());
   return hit || net;
