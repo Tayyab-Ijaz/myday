@@ -429,8 +429,10 @@ const VIEWS = {
     return section('routine') + `<p class="note">Changes apply to days you have not edited or ticked yet.</p>
     <div class="head"><h2>Your data</h2></div>
     ${syncCard()}
-    <div class="head"><h2>Backup</h2></div>
-    <div class="card account"><p>Plans are always saved on this device first. A backup file is the safety net for years of data, so download one now and then.</p>
+    <div class="head"><h2>${session ? 'Backup file (optional)' : 'Backup'}</h2></div>
+    <div class="card account"><p>${session
+      ? 'Your plans sync automatically, so you do not need to do anything. This just saves a copy as a file, which is handy to keep once in a while.'
+      : 'Plans are saved on this device only until you sign in above. A backup file is the safety net, so download one now and then.'}</p>
       <div class="btns"><button data-backup>${ic('download',18)}Download backup</button><button data-restore>${ic('upload',18)}Restore backup</button>
       <input type="file" id="restore" accept="application/json,.json" hidden>
       ${installEv?'<button data-install>Install app</button>':''}</div></div>`;
