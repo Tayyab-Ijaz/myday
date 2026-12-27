@@ -347,7 +347,7 @@ const stageMoney = (list, test) => list.filter(t => t.pay==='stages').flatMap(t 
 function waitingLine(t){   // "Waiting: On delivery PKR 20,000 · On full acceptance PKR 30,000"
   if(t.pay!=='stages') return '';
   const p = payInfo(t), w = p ? p.stages.filter(x => !x.got && x.amt > 0) : [];
-  return w.length ? nb('Waiting: ' + w.map(x => `${x.label || 'Stage'} ${money(x.amt, p.b)}`).join(' · ')) : '';
+  return w.length ? 'Waiting: ' + w.map(x => nb(`${x.label || 'Stage'} ${money(x.amt, p.b)}`)).join(' · ') : '';   // wraps between stages, never inside one
 }
 function payChip(t){
   if(t.pay==='retainer') return chip('Retainer');
@@ -399,6 +399,78 @@ function paySummary(v){
   return h;
 }
 
+/* ---------- charts: one tooltip for every chart, shown on hover, tap and keyboard focus ---------- */
+// A chart mark carries data-tip='{"t":"Title","r":[["Label","Value","s1"]]}' (s1/s2 draw the series key). Text only, never HTML.
+const tip = (t, r=[]) => `tabindex="0" data-tip="${esc(JSON.stringify({t, r}))}"`;
+const compact = n => { const a = Math.abs(n); return a >= 1e6 ? +(n/1e6).toFixed(1)+'M' : a >= 1e4 ? Math.round(n/1e3)+'K' : Math.round(n).toLocaleString() };
+const tipEl = document.createElement('div'); tipEl.id = 'tip'; tipEl.setAttribute('role','tooltip'); tipEl.hidden = true; document.body.appendChild(tipEl);
+function hideTip(){ tipEl.hidden = true }
+function showTip(el, x, y){
+  let d; try { d = JSON.parse(el.dataset.tip) } catch { return }
+  tipEl.textContent = '';
+  const h = document.createElement('div'); h.className = 'tt'; h.textContent = d.t; tipEl.append(h);
+  (d.r||[]).forEach(([k, v, c]) => {
+    const r = document.createElement('div'); r.className = 'tr';
+    if(c){ const i = document.createElement('i'); i.className = 'k '+c; r.append(i) }
+    const a = document.createElement('span'), b = document.createElement('b'); a.textContent = k; b.textContent = v; r.append(a, b); tipEl.append(r);
+  });
+  tipEl.hidden = false;
+  const w = tipEl.offsetWidth, hh = tipEl.offsetHeight;
+  tipEl.style.left = Math.max(8, Math.min(innerWidth - w - 8, x - w/2)) + 'px';
+  tipEl.style.top = (y - hh - 14 < 8 ? y + 18 : y - hh - 14) + 'px';
+}
+const tipAt = e => e.target.closest?.('[data-tip]');
+app.addEventListener('pointermove', e => { const el = tipAt(e); el ? showTip(el, e.clientX, e.clientY) : hideTip() });
+app.addEventListener('pointerdown', e => { const el = tipAt(e); el ? showTip(el, e.clientX, e.clientY) : hideTip() });   // a tap on a phone
+app.addEventListener('pointerleave', hideTip);
+app.addEventListener('focusin', e => { const el = tipAt(e); if(el){ const r = el.getBoundingClientRect(); showTip(el, r.left + r.width/2, r.top) } });
+app.addEventListener('focusout', hideTip);
+addEventListener('scroll', hideTip, {passive:true});
+addEventListener('keydown', e => { if(e.key==='Escape') hideTip() });
+
+// Every money movement with its date and currency: positive came in, negative went out. Reports and the Money tab chart this.
+function moneyEvents(){
+  const T = of('task'), ev = [];
+  of('payment').filter(x => x.status==='Received').forEach(x => ev.push({d:x.doneOn||x.date||'', c:x.currency||'PKR', a:+x.amount||0}));
+  T.filter(t => t.pay==='paid').forEach(t => { const p = payInfo(t); ev.push({d:t.paidOn||'', c:p.b, a:p.budget}) });
+  T.filter(t => t.pay==='stages').forEach(t => stagesOf(t).filter(x => x.got).forEach(x => ev.push({d:x.on||t.paidOn||'', c:t.bcur||'PKR', a:x.amt})));
+  of('bill').filter(x => x.status==='Paid').forEach(x => ev.push({d:x.doneOn||x.date||'', c:x.currency||'PKR', a:-(+x.amount||0)}));
+  of('expense').forEach(x => ev.push({d:x.date||'', c:x.currency||'PKR', a:-(+x.amount||0)}));
+  return ev.filter(e => e.d && e.a);
+}
+let flowCur = '';
+// Money in and out per day or month, in one currency at a time (they are never added together).
+function flowChart(bk, from, to, title){
+  const ev = moneyEvents().filter(e => e.d >= from && e.d <= to), tot = {};
+  ev.forEach(e => tot[e.c] = (tot[e.c]||0) + Math.abs(e.a));
+  const curs = Object.keys(tot).sort((a,b) => tot[b]-tot[a]);
+  if(!curs.length) return `<div class="card chart"><h3>${esc(title)}</h3><p class="hint">No money moved in this period.</p></div>`;
+  const c = curs.includes(flowCur) ? flowCur : curs[0];
+  const rows = bk.map(b => { const e = ev.filter(x => x.c===c && b.test(x.d)); return {b, i:round2(e.filter(x => x.a>0).reduce((a,x) => a+x.a, 0)), o:round2(-e.filter(x => x.a<0).reduce((a,x) => a+x.a, 0))} });
+  const max = Math.max(1, ...rows.flatMap(r => [r.i, r.o])), many = bk.length > 12, sum = k => rows.reduce((a,r) => a + r[k], 0);
+  const f = v => money(v, c);
+  return `<div class="card chart"><h3>${esc(title)}</h3>
+    ${curs.length > 1 ? `<div class="seg sm" role="group" aria-label="Currency">${curs.map(x => `<button data-cur="${esc(x)}" class="${x===c?'on':''}" aria-pressed="${x===c}">${esc(x)}</button>`).join('')}</div>` : ''}
+    <div class="legend"><span><i class="k s1"></i>Money in ${f(sum('i'))}</span><span><i class="k s2"></i>Money out ${f(sum('o'))}</span></div>
+    <div class="bars flow ${many?'dense':''}" role="img" aria-label="${esc(`Money in and out in ${c}: ` + rows.filter(r => r.i||r.o).map(r => `${r.b.name} in ${r.i}, out ${r.o}`).join('; '))}">${rows.map(r =>
+      `<div class="bcol" ${tip(r.b.name, [['Money in', f(r.i), 's1'], ['Money out', f(r.o), 's2'], ['Net', (r.i>=r.o?'':'−') + f(Math.abs(r.i-r.o))]])}><div class="pair"><i class="s1" data-h="${(r.i/max*100).toFixed(1)}"></i><i class="s2" data-h="${(r.o/max*100).toFixed(1)}"></i></div><span>${r.b.label}</span></div>`).join('')}</div>
+    <p class="axis">Tallest bar ${f(max)}. Hover or tap a bar for the exact figures.</p>
+    <details class="fold"><summary>Show as a table</summary><table class="tbl"><thead><tr><th>${rep.range==='year'||bk.length<=12?'Month':'Day'}</th><th>In</th><th>Out</th></tr></thead><tbody>${rows.filter(r => r.i||r.o).map(r => `<tr><td>${esc(r.b.name)}</td><td>${f(r.i)}</td><td>${f(r.o)}</td></tr>`).join('')}</tbody></table></details></div>`;
+}
+// The last 28 days, a week per row: the darker the cell, the more of your habits you did that day.
+function habitHeat(){
+  const hs = of('habit'); if(!hs.length) return '';
+  const t = today(), start = addDays(t, -((new Date(t+'T12:00').getDay()+6)%7) - 21);
+  const cells = daysIn(start, addDays(start, 27)).map(d => {
+    if(d > t) return '<i class="hc fut"></i>';
+    const poss = hs.filter(h => !h.since || h.since <= d || (h.days||[]).includes(d)), n = poss.filter(h => (h.days||[]).includes(d)).length;
+    const lv = !n ? 0 : Math.max(1, Math.ceil(n/poss.length*4));
+    return `<i class="hc l${lv}" ${tip(fmtDate(d), [['Habits done', `${n} of ${poss.length}`]])}></i>`;
+  }).join('');
+  return `<div class="head"><h2>Last 4 weeks</h2></div><div class="card chart"><div class="hm" role="img" aria-label="Habits done each day over the last four weeks">${['M','T','W','T','F','S','S'].map(x => `<b>${x}</b>`).join('')}${cells}</div>
+    <div class="legend end"><span>Less</span>${[0,1,2,3,4].map(l => `<i class="hc l${l} sw"></i>`).join('')}<span>More</span></div></div>`;
+}
+
 /* ---------- timetable ---------- */
 function blocksOf(dd){
   const d = get('day-'+dd);
@@ -411,10 +483,10 @@ const inBlock = (x, n) => { const s=mins(x.start), e=mins(x.end); return s!==e &
 const nowMin = () => { const d=new Date(); return d.getHours()*60+d.getMinutes() };
 
 function strip(b){
-  const seg = (s,e,d) => `<i class="${d?'d':''}" data-l="${+(s/14.4).toFixed(2)}" data-w="${+((e-s)/14.4).toFixed(2)}"></i>`;
+  const seg = (s,e,x) => `<i class="${x.done?'d':''}" data-l="${+(s/14.4).toFixed(2)}" data-w="${+((e-s)/14.4).toFixed(2)}" ${tip(x.title, [['Time', `${fmtTime(x.start)} to ${fmtTime(x.end)}`], ['Status', x.done ? 'Done' : 'Not done yet']])}></i>`;
   const n = nowMin();
   return `<div class="stripcard"><div class="strip" role="img" aria-label="Your day from 12 am to 12 am">${b.map(x=>{const s=mins(x.start),e=mins(x.end);
-    return e>s ? seg(s,e,x.done) : e<s ? seg(s,1440,x.done)+seg(0,e,x.done) : ''}).join('')}
+    return e>s ? seg(s,e,x) : e<s ? seg(s,1440,x)+seg(0,e,x) : ''}).join('')}
     ${day===today()?`<b data-l="${+(n/14.4).toFixed(2)}"></b>`:''}</div>
     <div class="hours"><span>12 am</span><span>6 am</span><span>12 pm</span><span>6 pm</span><span>12 am</span></div></div>`;
 }
@@ -439,9 +511,11 @@ function jobs(){
   return `<div class="head"><h2>Paid work</h2></div><div class="list">${open.map(row).join('') || '<div class="empty">Everything is paid.</div>'}</div>
     ${paid.length?`<details class="fold" data-fold="jobs-paid" ${openFolds.has('jobs-paid')?'open':''}><summary>Paid (${paid.length})</summary><div class="list">${paid.map(row).join('')}</div></details>`:''}`;
 }
-function dueCard(due){   // what is still to come from jobs, by when it is due, with the jobs behind each figure
+function dueCard(due){   // what is still to come from jobs, by when it is due: a bar per stage, the jobs behind it on hover
   if(!due.length) return '';
-  return `<div class="card duecard"><h3>Still to come, by stage</h3>${due.map(g => `<div class="dueg"><div class="dueh"><span>${esc(g.label)}</span><b>${tally(g.items).map(([c,v]) => nb(`${esc(c)} ${v.toLocaleString(undefined,{maximumFractionDigits:2})}`)).join(' + ')}</b></div>
+  const top = {}; due.forEach(g => tally(g.items).forEach(([c,v]) => top[c] = Math.max(top[c]||0, v)));
+  return `<div class="card duecard"><h3>Still to come, by stage</h3>${due.map(g => `<div class="dueg"><div class="dueh"><span>${esc(g.label)}</span><small>${g.items.length} job${g.items.length===1?'':'s'}</small></div>
+    ${tally(g.items).map(([c,v]) => `<div class="hbar" ${tip(g.label, [...g.items.filter(i => i.currency===c).map(i => [i.title, money(i.amount, c)]), ['Total', money(v, c)]])}><span class="track"><i data-w="${(v/top[c]*100).toFixed(1)}"></i></span><b>${money(v, c)}</b></div>`).join('')}
     <small>${g.items.map(i => `${esc(i.title)} ${nb(esc(i.currency)+' '+i.amount.toLocaleString(undefined,{maximumFractionDigits:2}))}`).join(' · ')}</small></div>`).join('')}</div>`;
 }
 function clientSummary(id){
@@ -523,9 +597,10 @@ function nowCard(){
 function review(){
   const w = iso(new Date(Date.now()-6*864e5)), t = of('task');
   const stuck = sortTasks(t.filter(x=>!x.done && x.moved>=3));
-  const done7 = t.filter(x=>x.done && x.doneOn>=w).length, over = t.filter(x=>!x.done && x.date<today()).length;
+  const last7 = daysIn(addDays(today(), -6), today()), done7 = t.filter(x=>x.done && x.doneOn>=w).length, over = t.filter(x=>!x.done && x.date<today()).length;
   return `<div class="stats"><div class="stat"><span>Tasks done, last 7 days</span><strong>${done7}</strong></div>
     <div class="stat ${over?'bad':''}"><span>Overdue</span><strong>${over}</strong></div></div>
+    <div class="card chart"><h3>Tasks done each day, last 7 days</h3>${done7 ? bars(last7.map(d => t.filter(x => x.done && x.doneOn===d).length), last7.map(d => ({name:fmtDate(d), label:new Date(d+'T12:00').toLocaleDateString(undefined,{weekday:'narrow'})})), 'Tasks done', true) : '<p class="hint">Finish a task and it shows here.</p>'}</div>
     ${stuck.length?`<div class="head"><h2>Stuck: split, schedule or delete</h2></div><div class="list">${stuck.map(x=>taskRow(x)).join('')}</div>`:''}`;
 }
 
@@ -573,10 +648,10 @@ function buckets(P){
   if(rep.range==='year') return Array.from({length:12}, (_,i) => { const m = P.from.slice(0,5)+String(i+1).padStart(2,'0'); return {label:'JFMAMJJASOND'[i], test:d => d.slice(0,7)===m, name:monthName(m)} });
   return daysIn(P.from, P.to).map((d,i) => ({label: rep.range==='week' ? new Date(d+'T12:00').toLocaleDateString(undefined,{weekday:'narrow'}) : ((i+1)%5===0 || i===0 ? String(i+1) : ''), test:x => x===d, name:fmtDate(d)}));
 }
-function bars(counts, bk){
-  const max = Math.max(1, ...counts), many = counts.length > 12 && rep.range!=='year';
-  return `<div class="bars ${many?'dense':''}" role="img" aria-label="Tasks done: ${esc(counts.map((c,i)=>bk[i].name+' '+c).join(', '))}">${counts.map((c,i)=>
-    `<div class="bcol">${many?'':`<b>${c||''}</b>`}<i class="${c?'':'zero'}" data-h="${(c/max*100).toFixed(1)}"></i><span>${bk[i].label}</span></div>`).join('')}</div>`;
+function bars(counts, bk, what='Tasks done', yr=rep.range==='year'){
+  const max = Math.max(1, ...counts), many = counts.length > 12 && !yr;
+  return `<div class="bars ${many?'dense':''}" role="img" aria-label="${esc(what)}: ${esc(counts.map((c,i)=>bk[i].name+' '+c).join(', '))}">${counts.map((c,i)=>
+    `<div class="bcol" ${tip(bk[i].name, [[what, String(c), 's1']])}>${many?'':`<b>${c||''}</b>`}<i class="${c?'':'zero'}" data-h="${(c/max*(many?100:80)).toFixed(1)}"></i><span>${bk[i].label}</span></div>`).join('')}</div>`;   // leave room above the tallest bar for its number
 }
 function habitStats(P){
   const to = P.to < today() ? P.to : today();
@@ -612,6 +687,7 @@ function reportView(){
   ${hs.length ? `<div class="list">${hs.sort((x,y)=>y.pct-x.pct).map(x=>`<div class="row"><div class="t"><span class="ttl">${esc(x.h.title)}</span>
     <small class="meta"><span>${x.got} of ${x.poss} days${x.best>1?' · best run '+x.best:''}</span></small><div class="bar" role="img" aria-label="${x.pct}%"><i data-w="${x.pct}"></i></div></div><span class="pct">${x.pct}%</span></div>`).join('')}</div>` : ''}
   <div class="head"><h2>Money</h2></div>
+  ${flowChart(bk, P.from, P.to, 'Money in and out '+(rep.range==='year'?'per month':'per day'))}
   <div class="stats">${stat('Received from clients', got)}${stat('Jobs paid', [...jobAmounts(jobsPaid,'budget'), ...stagesIn])}${stat('Bills paid', bills)}${stat('Spent', exp)}</div>
   <div class="stats one">${stat('Net: received and jobs paid, minus bills and spending', net)}</div>
   <p class="note">Weeks run Monday to Sunday. Habit percentages count from the day each habit was added.</p>`;
@@ -647,6 +723,7 @@ const VIEWS = {
     const open = of('task').filter(t=>t.pay && t.pay!=='retainer' && !settled(t)), due = dueByStage(open);
     return `<div class="stats">${stat('Received from clients',got)}${stat('Jobs paid in '+monthName(m), jobsIn)}${stat('Bills paid',paid)}${stat('Spent',exp)}</div>
     <div class="stats one">${stat('Net: received and jobs paid, minus bills and spending',net)}</div>
+    ${(() => { const ms = Array.from({length:6}, (_,i) => addMonths(m, i-5)); return flowChart(ms.map(x => ({label:monthName(x).slice(0,3), name:monthName(x), test:d => d.slice(0,7)===x})), ms[0]+'-01', addDays(addMonths(m,1)+'-01', -1), 'Money in and out, last 6 months') })()}
     <div class="head"><h2>Open balances</h2></div>
     <div class="stats">${stat('Clients owe you', of('payment').filter(x=>x.status!=='Received'))}${stat('You still have to pay', of('bill').filter(x=>x.status!=='Paid'))}
     ${retainerClients().length ? stat('Monthly retainers', retainerClients().map(c => ({currency:c.rcur||'PKR', amount:+c.retainer}))) : ''}
@@ -661,6 +738,7 @@ const VIEWS = {
       <div class="btns"><button class="main" data-idea>Add to tasks</button><button class="ghostw" data-another>Another one</button></div></section>
     <div class="head"><h2>Daily checks for ${esc(rel(day))}</h2><button class="pill" data-add="habit">${ic('plus',16)}Add habit</button></div>
     ${allHabits() || `<div class="empty"><p>No habits yet.</p><button class="main" data-starter>Add default habits</button></div>`}
+    ${habitHeat()}
     ${section('learn')}`;
   },
   Reports(){ return reportView() },
@@ -698,6 +776,7 @@ const navBar = () => `<nav aria-label="Main"><div class="brand"><img src="icon.s
 
 // Bars and the timeline get their sizes from data attributes (keeps the strict style policy happy).
 function paint(){
+  hideTip();
   app.querySelectorAll('[data-l]').forEach(e => e.style.left = e.dataset.l + '%');
   app.querySelectorAll('[data-w]').forEach(e => e.style.width = e.dataset.w + '%');
   app.querySelectorAll('[data-h]').forEach(e => e.style.height = e.dataset.h + '%');
@@ -872,6 +951,7 @@ app.addEventListener('click', e => {
   if('today' in d){day=today(); render()}
   if(d.month){month=addMonths(month,+d.month); render()}
   if(d.range){rep.range=d.range; rep.off=0; render()}
+  if(d.cur){flowCur=d.cur; render()}
   if(d.rep){rep.off=Math.min(0, rep.off+ +d.rep); render()}
   if('another' in d){skip++; render()}
   if('idea' in d){ save({id:'idea-'+today()+'-'+skip, kind:'task', title:idea(), priority:'Low', date:today()}); toast('Added to today\'s tasks.') }
