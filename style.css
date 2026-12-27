@@ -274,3 +274,4 @@ dialog input,dialog select,dialog textarea,.login input{width:100%}
 .dueg{padding:8px 0;border-top:1px solid var(--line)}.dueg:first-of-type{border-top:0;padding-top:0}
 .dueh{display:flex;justify-content:space-between;gap:12px;font-weight:700}.dueh b{text-align:right;font-variant-numeric:tabular-nums}
 .dueg small{display:block;color:var(--mute);font-size:.8rem;margin-top:2px}
+.head.slim{margin:18px 0 4px}

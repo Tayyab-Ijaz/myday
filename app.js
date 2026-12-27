@@ -506,8 +506,9 @@ function section(kind, list=of(kind), title=KINDS[kind].title){
   const open = list.filter(o=>!isDone(o)).sort((a,b)=>key(a).localeCompare(key(b)));
   const fin = list.filter(isDone).sort((a,b)=>key(b).localeCompare(key(a)));
   const fk = tab+'-'+kind;
-  return `<div class="head"><h2>${title}</h2><button class="pill" data-add="${kind}">${ic('plus',16)}Add</button></div>
-    <div class="list">${open.map(row).join('') || `<div class="empty">${fin.length?'Nothing open right now.':'Nothing here. Press Add.'}</div>`}</div>
+  const none = !open.length && !fin.length && ['payment','bill','expense'].includes(kind);   // nothing yet: just the title and Add, no empty box
+  return `<div class="head ${none?'slim':''}"><h2>${title}</h2><button class="pill" data-add="${kind}">${ic('plus',16)}Add</button></div>
+    ${none ? '' : `<div class="list">${open.map(row).join('') || `<div class="empty">${fin.length?'Nothing open right now.':'Nothing here. Press Add.'}</div>`}</div>`}
     ${fin.length?`<details class="fold" data-fold="${fk}" ${openFolds.has(fk)?'open':''}><summary>${FIN[kind]||'Done'} (${fin.length})</summary><div class="list">${fin.map(row).join('')}</div></details>`:''}`;
 }
 
