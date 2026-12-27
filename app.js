@@ -62,7 +62,7 @@ const PAYS = [['','No payment (personal task)'],['unpaid','Not paid yet'],['upfr
 const paidWork = v => !!v.pay && v.pay!=='retainer';   // a retainer client pays monthly, not per task: no budget to ask for
 const payFields = [
   F('pay','Is this paid work?','select',PAYS,0,{wide:true}),
-  F('budget','Total budget','number',0,0,{when:paidWork,must:true,min:0}),
+  F('budget','Total budget','number',0,0,{when:v=>paidWork(v) && v.pay!=='stages',must:true,min:0}),
   F('bcur','Currency','select',C2,0,{when:paidWork}),
   {n:'plan',type:'plan',when:v=>v.pay==='stages'},
   F('upfront','Upfront received','number',0,0,{when:v=>v.pay==='upfront',must:true,min:0}),
@@ -301,16 +301,18 @@ const round2 = n => Math.round(n*100)/100;
 // What a paid job is worth, how much of it has arrived, and what is still due on completion.
 function payInfo(t){
   if(!t.pay || t.pay==='retainer') return null;
-  const b = t.bcur || 'PKR', budget = +t.budget || 0, r = +t.rate || liveRate();
-  let got = 0, st = [];
+  const b = t.bcur || 'PKR', r = +t.rate || liveRate();
+  let budget = +t.budget || 0, got = 0, st = [];
   if(t.pay==='paid') got = budget;
   else if(t.pay==='upfront'){ const uc = t.ucur || 'PKR'; got = toCur(+t.upfront || 0, uc, b, r) }
-  else if(t.pay==='stages'){ st = stagesOf(t); got = round2(st.filter(x => x.got).reduce((a,x) => a + x.amt, 0)) }
+  else if(t.pay==='stages'){   // the budget of a job paid in stages IS its stages added up, so it can never disagree with them
+    st = stagesOf(t); budget = round2(st.reduce((a,x) => a + x.amt, 0)); got = round2(st.filter(x => x.got).reduce((a,x) => a + x.amt, 0)) }
   const left = got===null ? null : round2(Math.max(0, budget - got));
   return {pay:t.pay, b, budget, got, left, rate:r, stages:st, eq: left===null || !r ? null : toCur(left, b, other(b), r)};
 }
 // Paid in stages (milestones): a few instalments, for example upfront, midway, on delivery and on full acceptance.
-// A stage with no amount takes whatever is left of the budget, so "everything on acceptance" is a single empty stage.
+// The budget is the sum of the stage amounts. (Jobs saved by an older version may have a stage with no amount: that one
+// still takes the rest of its old budget until the job is opened and saved, which writes the amount down.)
 const STAGES = ['Upfront','Midway','On delivery','On full acceptance'];
 function stagesOf(t){
   const raw = Array.isArray(t.plan) ? t.plan : [], blank = x => x.amount==='' || x.amount==null;
@@ -325,7 +327,28 @@ function settled(t){
   const p = payInfo(t); return !!p && p.budget > 0 && p.stages.length > 0 && p.left === 0;
 }
 // The money that actually arrived in a stage job, one entry per received stage (for Reports and the Money tab).
+// What is still to come, grouped by when it is due: "On delivery", "On full acceptance", ... and "On completion" for jobs that
+// are not paid in stages. One entry per stage name, each with the jobs behind it, so every figure can be traced to a job.
+function dueByStage(list){
+  const groups = new Map(), add = (label, t, amount, cur) => {
+    if(!(amount > 0)) return;
+    const key = label.toLowerCase(), g = groups.get(key) || groups.set(key, {label, rank:Math.max(STAGES.findIndex(x => x.toLowerCase()===key), -1), items:[]}).get(key);
+    g.items.push({title:t.title, currency:cur, amount});
+  };
+  for(const t of list){
+    if(!t.pay || t.pay==='retainer' || settled(t)) continue;
+    const p = payInfo(t); if(!p) continue;
+    if(p.pay==='stages') p.stages.filter(x => !x.got).forEach(x => add((x.label || 'Other stage').trim() || 'Other stage', t, x.amt, p.b));
+    else add('On completion', t, p.left ?? p.budget, p.b);
+  }
+  return [...groups.values()].sort((a,b) => (a.rank<0 ? 99 : a.rank) - (b.rank<0 ? 99 : b.rank) || a.label.localeCompare(b.label));
+}
 const stageMoney = (list, test) => list.filter(t => t.pay==='stages').flatMap(t => stagesOf(t).filter(x => x.got && test(x.on || t.paidOn || '')).map(x => ({currency:t.bcur || 'PKR', amount:x.amt})));
+function waitingLine(t){   // "Waiting: On delivery PKR 20,000 · On full acceptance PKR 30,000"
+  if(t.pay!=='stages') return '';
+  const p = payInfo(t), w = p ? p.stages.filter(x => !x.got && x.amt > 0) : [];
+  return w.length ? nb('Waiting: ' + w.map(x => `${x.label || 'Stage'} ${money(x.amt, p.b)}`).join(' · ')) : '';
+}
 function payChip(t){
   if(t.pay==='retainer') return chip('Retainer');
   const p = payInfo(t); if(!p) return '';
@@ -355,18 +378,16 @@ function ensureRetainers(){
 const normPay = o => o.kind!=='task' ? o : {...o, paidOn: settled(o) ? (o.paidOn || (o.pay==='stages' ? stagesOf(o).map(x => x.on || '').sort().pop() : '') || today()) : ''};
 function paySummary(v){
   const p = payInfo(v); if(!p) return '';
-  if(!p.budget) return '<p class="hint">Enter the total budget to see what is due on completion.</p>';
-  const uc = v.ucur || 'PKR', row = (k, val, cls='') => `<div class="${cls}"><span>${k}</span><b>${val}</b></div>`;
-  let h = row('Total budget', money(p.budget, p.b));
+  const row = (k, val, cls='') => `<div class="${cls}"><span>${k}</span><b>${val}</b></div>`;
   if(v.pay==='stages'){
-    p.stages.forEach(x => h += row(esc(x.label || 'Stage') + (x.got ? ' · received' : ' · waiting'), money(x.amt, p.b)));
-    const alloc = round2(p.stages.reduce((a,x) => a + x.amt, 0));
-    h += row('Received so far', money(p.got, p.b)) + row('Still to receive', money(p.left, p.b) + (p.eq!==null ? ` ≈ ${money(p.eq, other(p.b))}` : ''), 'due');
-    if(!p.stages.length) h += '<p class="hint">Add the stages this job is paid in. For example only “On full acceptance” if nothing is paid before that.</p>';
-    else if(alloc > p.budget + .005) h += `<p class="hint">The stages add up to ${money(alloc, p.b)}, which is more than the budget.</p>`;
-    else if(alloc < p.budget - .005) h += `<p class="hint">${money(round2(p.budget - alloc), p.b)} of the budget is not in any stage yet.</p>`;
-    return h;
+    if(!p.stages.length) return '<p class="hint">Add the stages this job is paid in. For example only “On full acceptance” if nothing is paid before that. The total budget is all the stages added up.</p>';
+    let h = p.stages.map(x => row(esc(x.label || 'Stage') + (x.got ? ' · received' + (x.on ? ' ' + esc(fmtDate(x.on)) : '') : ' · waiting'), money(x.amt, p.b))).join('');
+    h += row('Total budget (all stages)', money(p.budget, p.b), 'tot') + row('Received so far', money(p.got, p.b));
+    return h + row('Total still due', money(p.left, p.b) + (p.eq!==null ? ` ≈ ${money(p.eq, other(p.b))}` : ''), 'due');
   }
+  if(!p.budget) return '<p class="hint">Enter the total budget to see what is due on completion.</p>';
+  const uc = v.ucur || 'PKR';
+  let h = row('Total budget', money(p.budget, p.b));
   if(v.pay==='upfront') h += row('Upfront received', money(+v.upfront||0, uc) + (uc!==p.b && p.got!==null ? ` ≈ ${money(p.got, p.b)}` : ''));
   h += v.pay==='paid' ? row('Due on completion', 'Nothing, paid in full', 'due')
     : row('Due on completion', p.left===null ? 'Enter the rate above' : money(p.left, p.b) + (p.eq!==null ? ` ≈ ${money(p.eq, other(p.b))}` : ''), 'due');
@@ -418,6 +439,11 @@ function jobs(){
   return `<div class="head"><h2>Paid work</h2></div><div class="list">${open.map(row).join('') || '<div class="empty">Everything is paid.</div>'}</div>
     ${paid.length?`<details class="fold" data-fold="jobs-paid" ${openFolds.has('jobs-paid')?'open':''}><summary>Paid (${paid.length})</summary><div class="list">${paid.map(row).join('')}</div></details>`:''}`;
 }
+function dueCard(due){   // what is still to come from jobs, by when it is due, with the jobs behind each figure
+  if(!due.length) return '';
+  return `<div class="card duecard"><h3>Still to come, by stage</h3>${due.map(g => `<div class="dueg"><div class="dueh"><span>${esc(g.label)}</span><b>${tally(g.items).map(([c,v]) => nb(`${esc(c)} ${v.toLocaleString(undefined,{maximumFractionDigits:2})}`)).join(' + ')}</b></div>
+    <small>${g.items.map(i => `${esc(i.title)} ${nb(esc(i.currency)+' '+i.amount.toLocaleString(undefined,{maximumFractionDigits:2}))}`).join(' · ')}</small></div>`).join('')}</div>`;
+}
 function clientSummary(id){
   const r = of('revision').filter(x=>x.client===id && x.status!=='Sent').length;
   const owed = sums(of('payment').filter(x=>x.client===id && x.status!=='Received'));
@@ -430,7 +456,7 @@ function row(o){
   const text = [get(o.client)?.title, o.amount && nb(`${o.currency} ${num(o.amount)}`),
     o.target && nb(`${o.currency} ${num(o.saved)} of ${num(o.target)}`),
     o.start && nb(`${fmtTime(o.start)} to ${fmtTime(o.end)}`), o.kind!=='routine' && o.time && nb(fmtTime(o.time)), o.kind==='client' && +o.retainer>0 && nb(`Retainer ${o.rcur||'PKR'} ${num(o.retainer)}/month`), o.kind==='client' && clientSummary(o.id),
-    dl && o.date && nb((dl.label==='Due'?'Due ':'')+rel(o.date)), o.type, o.step, o.repeat==='Monthly'&&'Monthly']
+    dl && o.date && nb((dl.label==='Due'?'Due ':'')+rel(o.date)), o.type, o.step, o.repeat==='Monthly'&&'Monthly', o.kind==='task' && waitingLine(o)]
     .filter(Boolean).map(esc).join(' · ');
   const chips = (o.kind==='task' ? payChip(o) : '') + (late ? chip(ic('alert',12)+'Overdue','bad') : '') + (o.priority==='Urgent' ? chip(ic('alert',12)+'Urgent','bad') : o.priority==='Low' ? chip('Low') : '');
   const pct = o.target ? Math.max(0, Math.min(100, (+o.saved||0)/(+o.target)*100)) : null;
@@ -615,12 +641,16 @@ const VIEWS = {
     const m = month, inM = x => (x.doneOn||x.date||'').startsWith(m);
     const got = of('payment').filter(x=>x.status==='Received' && inM(x)), paid = of('bill').filter(x=>x.status==='Paid' && inM(x));
     const exp = of('expense').filter(x=>x.date?.startsWith(m));
-    const net = [...got, ...[...paid, ...exp].map(x=>({...x,amount:-x.amount}))];
-    return `<div class="stats">${stat('Received',got)}${stat('Received minus paid and spent',net)}${stat('Bills paid',paid)}${stat('Spent',exp)}</div>
+    const jobsIn = [...jobAmounts(of('task').filter(t=>t.pay==='paid' && (t.paidOn||'').startsWith(m)), 'budget'), ...stageMoney(of('task'), d => d.startsWith(m))];
+    const net = [...got, ...jobsIn, ...[...paid, ...exp].map(x=>({...x,amount:-x.amount}))];
+    const open = of('task').filter(t=>t.pay && t.pay!=='retainer' && !settled(t)), due = dueByStage(open);
+    return `<div class="stats">${stat('Received from clients',got)}${stat('Jobs paid in '+monthName(m), jobsIn)}${stat('Bills paid',paid)}${stat('Spent',exp)}</div>
+    <div class="stats one">${stat('Net: received and jobs paid, minus bills and spending',net)}</div>
     <div class="head"><h2>Open balances</h2></div>
     <div class="stats">${stat('Clients owe you', of('payment').filter(x=>x.status!=='Received'))}${stat('You still have to pay', of('bill').filter(x=>x.status!=='Paid'))}
     ${retainerClients().length ? stat('Monthly retainers', retainerClients().map(c => ({currency:c.rcur||'PKR', amount:+c.retainer}))) : ''}
-    ${stat('Jobs still to be paid', jobAmounts(of('task').filter(t=>t.pay && t.pay!=='retainer' && !settled(t)), 'left'))}${stat('Jobs paid in '+monthName(m), [...jobAmounts(of('task').filter(t=>t.pay==='paid' && (t.paidOn||'').startsWith(m)), 'budget'), ...stageMoney(of('task'), d => d.startsWith(m))])}</div>
+    ${stat('Total due on jobs', jobAmounts(open, 'left'))}</div>
+    ${dueCard(due)}
     ${jobs()}
     ${section('payment', of('payment').filter(x=>x.status!=='Received' || inM(x)))}${section('bill', of('bill').filter(x=>x.status!=='Paid' || inM(x)))}
     ${section('expense', exp, 'Expenses in '+monthName(m))}${section('goal')}`;
@@ -712,23 +742,24 @@ function form(fields, o, onSave, onDelete, title){
     <div class="actions"><button class="main" value="ok">Save</button><button value="x" formnovalidate>Cancel</button>${onDelete?'<button class="danger" value="del" formnovalidate>Delete</button>':''}</div></form>`;
   const fe = dlg.querySelector('form');
   let lastSum = '';
-  let plan = Array.isArray(o.plan) ? o.plan.map(x => ({...x})) : [];   // payment stages being edited
+  let plan = Array.isArray(o.plan) ? stagesOf(o).map(({amt, ...x}) => ({...x, amount: amt})) : [];   // payment stages being edited (an old blank stage becomes its real amount)
   const hasPlan = fields.some(f => f.type==='plan');
-  const read = () => { const v = {...o}; [...fe.elements].forEach(x => { if(x.name) v[x.name] = x.value }); if(hasPlan) v.plan = plan; return v };
+  const read = () => { const v = {...o}; [...fe.elements].forEach(x => { if(x.name) v[x.name] = x.value }); if(hasPlan){ v.plan = plan; if(v.pay==='stages') v.budget = '' } return v };   // the budget of a staged job is its stages added up
   const planBox = fe.querySelector('.plan');
   const drawPlan = () => {
     planBox.innerHTML = `<span class="lbl">Payment stages</span>${plan.map((x,i) => `<div class="stage"><input data-i="${i}" data-k="label" list="stagelist" placeholder="Stage name" aria-label="Stage name" value="${esc(x.label||'')}">
-      <input data-i="${i}" data-k="amount" type="number" step="any" min="0" inputmode="decimal" placeholder="The rest" aria-label="Stage amount" value="${esc(x.amount ?? '')}">
+      <input data-i="${i}" data-k="amount" type="number" step="any" min="0" inputmode="decimal" placeholder="Amount" required aria-label="Stage amount" value="${esc(x.amount ?? '')}">
       <label class="chk2"><input type="checkbox" data-i="${i}" data-k="got" ${x.got?'checked':''}> Received</label>
+      ${x.got ? `<input data-i="${i}" data-k="on" type="date" required aria-label="Received on" value="${esc(x.on||'')}">` : ''}
       <button type="button" class="icon" data-rm="${i}" aria-label="Remove stage">${ic('x',18)}</button></div>`).join('')}
       <datalist id="stagelist">${STAGES.map(s => `<option value="${s}">`).join('')}</datalist>
       <div class="addstage">${[...STAGES,'Other'].map(s => `<button type="button" class="pill sm" data-stage="${s}">${ic('plus',14)}${s}</button>`).join('')}</div>
-      <p class="hint">A stage with no amount takes whatever is left of the budget. A job with no upfront is just one stage, “On full acceptance”.</p>`;
+      <p class="hint">The total budget is the stages added up. A job with no upfront is just one stage, “On full acceptance”.</p>`;
   };
   if(planBox){
     drawPlan();
-    planBox.addEventListener('input', e => { const i = e.target.dataset.i, k = e.target.dataset.k; if(i===undefined || !plan[i] || e.target.type==='checkbox') return; plan[i][k] = e.target.value });
-    planBox.addEventListener('change', e => { const i = e.target.dataset.i; if(i!==undefined && plan[i] && e.target.type==='checkbox'){ plan[i].got = e.target.checked; plan[i].on = e.target.checked ? today() : '' } });
+    planBox.addEventListener('input', e => { const i = e.target.dataset.i, k = e.target.dataset.k; if(i===undefined || !plan[i] || e.target.type==='checkbox') return; plan[i][k] = e.target.value });   // amounts and dates are read as typed
+    planBox.addEventListener('change', e => { const i = e.target.dataset.i; if(i!==undefined && plan[i] && e.target.type==='checkbox'){ plan[i].got = e.target.checked; plan[i].on = e.target.checked ? (plan[i].on || today()) : ''; drawPlan(); refresh(); planBox.querySelector(`[data-k="got"][data-i="${i}"]`)?.focus() } });
     planBox.addEventListener('click', e => {
       const add = e.target.closest('[data-stage]'), rm = e.target.closest('[data-rm]');
       if(add){ const label = add.dataset.stage==='Other' ? '' : add.dataset.stage, rank = x => { const k = STAGES.indexOf(x.label); return k<0 ? 1.5 : k };

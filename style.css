@@ -268,3 +268,9 @@ dialog input,dialog select,dialog textarea,.login input{width:100%}
 .addstage{display:flex;flex-wrap:wrap;gap:6px}
 .stagepick{display:grid;gap:4px;margin-bottom:14px}
 .stagepick .chk2,.stage .chk2{min-height:36px}
+.stage .icon{grid-row:2}.stage input[type=date]{grid-column:1/-1}
+.paysum .tot{border-top:1px solid var(--line);padding-top:6px;margin-top:2px}
+.duecard{padding:14px;margin:10px 0 14px}.duecard h3{font-size:1rem;margin-bottom:8px}
+.dueg{padding:8px 0;border-top:1px solid var(--line)}.dueg:first-of-type{border-top:0;padding-top:0}
+.dueh{display:flex;justify-content:space-between;gap:12px;font-weight:700}.dueh b{text-align:right;font-variant-numeric:tabular-nums}
+.dueg small{display:block;color:var(--mute);font-size:.8rem;margin-top:2px}
