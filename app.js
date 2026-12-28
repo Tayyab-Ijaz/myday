@@ -457,29 +457,24 @@ function flowChart(bk, from, to, title){
     <p class="axis">Tallest bar ${f(max)}. Hover or tap a bar for the exact figures.</p>
     <details class="fold"><summary>Show as a table</summary><table class="tbl"><thead><tr><th>${rep.range==='year'||bk.length<=12?'Month':'Day'}</th><th>In</th><th>Out</th></tr></thead><tbody>${rows.filter(r => r.i||r.o).map(r => `<tr><td>${esc(r.b.name)}</td><td>${f(r.i)}</td><td>${f(r.o)}</td></tr>`).join('')}</tbody></table></details></div>`;
 }
-// Project deadlines on a timeline: each unfinished paid job gets a bar from today to its due date (red when late, orange when close).
+// Project deadlines: one stacked bar says how many are late / this week / later, then the projects are listed by urgency, soonest first.
 function deadlineChart(){
   const t0 = today(), list = of('task').filter(t => t.pay && t.pay!=='retainer' && !t.done && t.date).map(t => ({t, n:daysBetween(t0, t.date)})).sort((a,b) => a.n-b.n);
   if(!list.length) return '';
-  const lo = Math.min(0, ...list.map(x => x.n)), hi = Math.max(7, ...list.map(x => x.n)), span = hi-lo, at = n => ((n-lo)/span*100).toFixed(2);
-  const words = n => n===0 ? 'Due today' : n===1 ? 'Due tomorrow' : n>1 ? `Due in ${n} days` : n===-1 ? '1 day late' : `${-n} days late`;
-  const tone = n => n<0 ? 'late' : n<=3 ? 'soon' : 'ok';
-  const step = [1,2,7,14,30,60,90,180,365].find(s => span/s <= 5) || 365, ticks = [];
-  for(let n = Math.ceil(lo/step)*step; n <= hi; n += step) ticks.push(n);
-  const short = n => n===0 ? 'Today' : new Date(addDays(t0, n)+'T12:00').toLocaleDateString(undefined, {day:'numeric', month:'short'});
-  const side = n => { const p = (n-lo)/span; return p<.08 ? 'l' : p>.92 ? 'r' : '' };
-  const late = list.filter(x => x.n<0).length;
+  const tone = n => n<0 ? 'late' : n<=7 ? 'soon' : 'ok';
+  const groups = [['late','Late'], ['soon','Next 7 days'], ['ok','Later']].map(([k, name]) => ({k, name, items:list.filter(x => tone(x.n)===k)})).filter(g => g.items.length);
+  const when = n => n===0 ? 'Due today' : n===1 ? 'Due tomorrow' : n>1 ? `Due in ${n} days` : n===-1 ? '1 day late' : `${-n} days late`;
+  const cd = n => n===0 ? ['Today',''] : [String(Math.abs(n)), (Math.abs(n)===1 ? 'day' : 'days') + (n<0 ? ' late' : ' left')];
+  const mon = d => new Date(d+'T12:00').toLocaleDateString(undefined, {month:'short'});
   return `<div class="card chart dl"><h3>Project deadlines</h3>
-    <p class="dls">${list.length} open ${list.length===1?'project':'projects'}${late ? `, <b class="late">${late} late</b>` : ''}</p>
-    <div class="legend"><span><i class="k bad"></i>Late</span><span><i class="k s2"></i>Within 3 days</span><span><i class="k s1"></i>Later</span></div>
-    <div class="dlg" role="img" aria-label="${esc('Project deadlines: ' + list.map(x => `${x.t.title}, ${words(x.n)}`).join('; '))}">
-    <div class="dlax" aria-hidden="true">${ticks.map(n => `<span class="${n===0?'now':''} ${side(n)}" data-l="${at(n)}">${short(n)}</span>`).join('')}</div>
-    ${list.map(({t, n}) => { const pi = payInfo(t); return `<div class="dlr ${tone(n)}" ${tip(t.title, [['Deadline', fmtDate(t.date)], ['', words(n)], ...(pi?.budget ? [['Still due', money(pi.left ?? pi.budget, pi.b)]] : [])])}>
-      <div class="dlh"><span class="dln">${esc(t.title)}</span><span class="chip ${n<0?'bad':n<=3?'soon':''}">${words(n)}</span></div>
-      <div class="dld">${esc(fmtDate(t.date))}${pi?.budget ? ' · ' + money(pi.left ?? pi.budget, pi.b) + ' due' : ''}</div>
-      <div class="dlt">${ticks.map(k => `<s class="${k===0?'now':''}" data-l="${at(k)}"></s>`).join('')}<i class="${tone(n)}" data-l="${at(Math.min(0,n))}" data-w="${(Math.abs(n)/span*100).toFixed(2)}"></i><u class="${tone(n)}" data-l="${at(n)}"></u></div></div>`}).join('')}
-    </div>
-    <p class="axis">Each bar runs from today to the deadline. Hover or tap a project for details.</p></div>`;
+    <div class="dlsum"><strong>${list.length}</strong><span>open ${list.length===1?'project':'projects'}</span></div>
+    <div class="dlbar" role="img" aria-label="${esc(groups.map(g => `${g.items.length} ${g.name.toLowerCase()}`).join(', '))}">${groups.map(g => `<i class="${g.k}" data-w="${(g.items.length/list.length*100).toFixed(2)}"></i>`).join('')}</div>
+    <div class="legend dlkey">${groups.map(g => `<span><i class="k ${g.k}"></i>${g.name} <b>${g.items.length}</b></span>`).join('')}</div>
+    ${groups.map(g => `<div class="dlgrp"><h4 class="${g.k}">${g.name}</h4>${g.items.map(({t, n}) => { const pi = payInfo(t), [big, small] = cd(n), due = pi?.budget ? money(pi.left ?? pi.budget, pi.b) : '';
+      return `<div class="dlr ${g.k}" ${tip(t.title, [['Deadline', fmtDate(t.date)], ['', when(n)], ...(due ? [['Still due', due]] : [])])}>
+        <div class="dlc"><small>${esc(mon(t.date))}</small><b>${+t.date.slice(8,10)}</b></div>
+        <div class="dlm"><span class="dln">${esc(t.title)}</span><span class="dld">${esc(new Date(t.date+'T12:00').toLocaleDateString(undefined, {weekday:'long'}))}${due ? ' · ' + due + ' due' : ''}</span></div>
+        <div class="dlk"><b>${big}</b>${small ? `<small>${small}</small>` : ''}</div></div>`}).join('')}</div>`).join('')}</div>`;
 }
 // The last 28 days, a week per row: the darker the cell, the more of your habits you did that day.
 function habitHeat(){
