@@ -594,9 +594,10 @@ function spendCard(exp, title){
 function waitingList(){
   const t0 = today();
   const jobs = of('task').filter(t => t.done && t.pay && t.pay!=='retainer' && !settled(t)).map(t => { const p = payInfo(t);
-    return {o:t, title:t.title, who:get(t.client)?.title || '', cur:p.b, amt:p.left ?? p.budget, since:t.doneOn || t0, expect:t.expect || '', job:true} });
+    return {o:t, title:t.title, who:get(t.client)?.title || '', cur:p.b, amt:p.left ?? p.budget, since:t.doneOn || t0, expect:t.expect || '', job:true,
+      more:[p.budget && p.got > 0 ? `Received ${money(p.got, p.b)} of ${money(p.budget, p.b)}` : '', waitingLine(t)].filter(Boolean)} });
   const pays = of('payment').filter(x => x.status!=='Received' && x.date && x.date <= t0).map(x =>
-    ({o:x, title:x.title, who:get(x.client)?.title || '', cur:x.currency || 'PKR', amt:+x.amount || 0, since:x.date, expect:'', job:false}));
+    ({o:x, title:x.title, who:get(x.client)?.title || '', cur:x.currency || 'PKR', amt:+x.amount || 0, since:x.date, expect:'', job:false, more:[]}));
   return [...jobs, ...pays].sort((a,b) => a.since.localeCompare(b.since));
 }
 function waitingCard(){
@@ -606,7 +607,7 @@ function waitingCard(){
     const n = daysBetween(w.since, t0), late = n >= 7 || (w.expect && w.expect < t0);
     const how = w.job ? (n<=0 ? 'Finished today' : `Finished ${n} day${plural(n)} ago`) : (n<=0 ? 'Due today' : `Due ${n} day${plural(n)} ago`);
     const exp = w.expect ? (w.expect < t0 ? `Promised ${fmtDate(w.expect)}, late` : `Expected ${rel(w.expect)}`) : '';
-    return `<div class="dlr wr ${late?'late':''}"><div class="dlm"><span class="dln">${esc(w.title)}</span><span class="dld">${[w.who, how, exp].filter(Boolean).map(esc).join(' · ')}</span></div>
+    return `<div class="dlr wr ${late?'late':''}"><div class="dlm"><span class="dln">${esc(w.title)}</span><span class="dld">${[w.who, how, exp].filter(Boolean).map(esc).join(' · ')}</span>${w.more.map(x => `<span class="dld">${esc(x)}</span>`).join('')}</div>
       <b class="wa">${w.amt ? esc(money(w.amt, w.cur)) : 'No amount'}</b><button class="pill sm" data-gotpaid="${w.o.id}" aria-label="Mark ${esc(w.title)} as paid">${ic('check',14)}Got paid</button></div>`;
   }).join('');
   return `<div class="card chart wait"><h3>Waiting for payment</h3><div class="dlsum"><strong>${l.length}</strong><span>${l.length===1?'payment':'payments'} · ${esc(sums(l.map(w => ({currency:w.cur, amount:w.amt}))) || 'no amount set')}</span></div>${rows}</div>`;
