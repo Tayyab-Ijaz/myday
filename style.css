@@ -154,9 +154,11 @@ input[type=checkbox]:disabled{opacity:.35;cursor:default}
 .stat strong.neg,.stat.bad strong{color:var(--bad)}
 .bar{height:6px;border-radius:99px;background:var(--bg2);margin-top:8px;overflow:hidden}
 .bar i{display:block;height:100%;background:var(--good);border-radius:99px}
-.dots{display:inline-flex;gap:4px}
-.dots i{width:9px;height:9px;border-radius:50%;border:1.5px solid var(--line2)}
-.dots i.on{background:var(--hi-edge);border-color:var(--hi-edge)}
+.dots{display:inline-flex;gap:0;margin-left:-6px}
+.dots .dot{width:26px;height:26px;min-height:26px;padding:0;border:0;background:none;border-radius:8px}
+.dots .dot::before{content:"";width:9px;height:9px;border-radius:50%;border:1.5px solid var(--line2)}
+.dots .dot.on::before{background:var(--hi-edge);border-color:var(--hi-edge)}
+.dots .dot:disabled{opacity:.35;cursor:default}
 .account{padding:16px}
 .account p{color:var(--mute)}
 .account h3{font-size:1.05rem;margin-bottom:4px}
@@ -336,3 +338,13 @@ dialog input,dialog select,dialog textarea,.login input{width:100%}
 .dlk b{font-size:1.25rem;font-weight:800;font-variant-numeric:tabular-nums}.dlr.late .dlk b{color:var(--bad)}
 .dlk small{margin-top:2px;font-size:.72rem;font-weight:600;color:var(--mute)}.dlr.late .dlk small{color:var(--bad)}
 .k.bad{background:var(--bad)}
+.actions.col{flex-direction:column}.actions.col button{width:100%}
+/* forgot-to-tick card, savings instalments, spending bars, waiting for payment */
+.catch{margin:18px 0 0;padding:14px}.catch h3{font-size:1rem;margin-bottom:2px}.catch .chk2{min-height:40px}.catch .linkbtn{width:auto;margin-top:6px;font-size:.85rem;color:var(--mute)}
+.insts{display:flex;flex-direction:column;margin-top:6px}
+.inst{gap:8px;min-height:40px;flex-wrap:wrap}.inst span{flex:1;min-width:0}.inst b{font-variant-numeric:tabular-nums;font-size:.9rem}
+.inst.got span{text-decoration:line-through;color:var(--mute);font-weight:500}.inst.got b{color:var(--mute);font-weight:500}
+.row.goal .t{padding-bottom:8px}.row.goal .fold{margin-top:2px}.row.goal .fold summary{padding:4px}
+.hbar .lbl{flex:none;width:7.5em;font-size:.85rem;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.spg+.spg{margin-top:12px}.spg h4{margin:0 0 4px;font-size:.74rem;font-weight:800;letter-spacing:.06em;text-transform:uppercase;color:var(--mute)}
+.wr .dld{white-space:normal}.wr .wa{flex:none;font-size:.95rem;white-space:nowrap;font-variant-numeric:tabular-nums}.wr.late{box-shadow:inset 3px 0 0 var(--bad)}.wr.late .dld{color:var(--bad)}

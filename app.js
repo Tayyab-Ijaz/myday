@@ -53,6 +53,7 @@ function toast(msg, bad){
 /* ---------- what you can store ---------- */
 const F = (n,label,type='text',opts,req,x) => ({n,label,type,opts,req,...x});
 const cur = F('currency','Currency','select',['PKR','USD','CAD','AED','SAR','GBP','EUR']);
+const CATS = ['Food','Transport','Bills','Rent','Health','Education','Family','Shopping','Work','Charity','Other'];
 const client = F('client','Client','client');
 const clientHalf = F('client','Client','client',0,0,{half:true});
 
@@ -65,6 +66,7 @@ const payFields = [
   F('budget','Total budget','number',0,0,{when:v=>paidWork(v) && v.pay!=='stages',must:true,min:0}),
   F('bcur','Currency','select',C2,0,{when:paidWork}),
   {n:'plan',type:'plan',when:v=>v.pay==='stages'},
+  F('expect','Client promised to pay on (optional)','date',0,0,{when:v=>paidWork(v) && v.pay!=='paid'}),
   F('upfront','Upfront received','number',0,0,{when:v=>v.pay==='upfront',must:true,min:0}),
   F('ucur','Received in','select',C2,0,{when:v=>v.pay==='upfront'}),
   F('rate','Rate: 1 USD = how many PKR?','number',0,0,{when:v=>v.pay==='upfront' && (v.ucur||'PKR')!==(v.bcur||'PKR'),must:true,min:0}),
@@ -81,10 +83,13 @@ const KINDS = {
   revision:{title:'Revisions', f:[F('title','What to revise'),client,F('date','Due','date'),F('status','Status','select',['Pending','In progress','Sent'])]},
   payment: {title:'Client payments', f:[F('title','For'),client,F('amount','Amount','number'),cur,F('date','Due','date'),F('status','Status','select',['Pending','Received'])]},
   bill:    {title:'Payments to make', f:[F('title','Pay to / for'),F('amount','Amount','number'),cur,F('date','Due','date'),F('repeat','Repeat','select',['Once','Monthly']),F('status','Status','select',['Unpaid','Paid'])]},
-  expense: {title:'Expenses', f:[F('title','Spent on'),F('amount','Amount','number'),cur,F('date','Date','date'),F('type','Type','select',['Household','Personal'])]},
+  expense: {title:'Expenses', f:[F('title','Spent on'),F('amount','Amount','number'),cur,F('date','Date','date'),F('cat','What was it for?','select',[['','Choose one'],...CATS],1,{wide:true}),F('type','Type','select',['Household','Personal'])]},
   habit:   {title:'Habits', f:[F('title','Habit'),F('group','Type','select',['Worship','Habit','Self care','Learning']),F('time','Remind at (optional)','time',0,0,{opt:true})]},
   learn:   {title:'Self learning', f:[F('title','Skill or topic'),F('step','Next small step'),F('status','Status','select',['To learn','Learning','Done'])]},
-  goal:    {title:'Savings goals', f:[F('title','Goal'),F('target','Target','number'),F('saved','Saved so far','number'),cur]}
+  goal:    {title:'Savings goals', f:[F('title','Goal'),F('target','Target','number'),F('saved','Already saved','number',0,0,{opt:true}),cur,
+    F('freq','Save regularly','select',[['','No plan, I update the figure myself'],['Weekly','Every week'],['Monthly','Every month']],0,{wide:true}),
+    F('each','Amount each time','number',0,0,{when:v=>!!v.freq,must:true,min:0}),
+    F('begin','Starting','date',0,0,{when:v=>!!v.freq,must:true})]}
 };
 const ONE = {routine:'routine activity', task:'task', client:'client', revision:'revision', payment:'payment', bill:'bill', expense:'expense', habit:'habit', learn:'topic', goal:'savings goal'};
 const DONE = {revision:['Sent','Pending'], payment:['Received','Pending'], bill:['Paid','Unpaid']};
@@ -522,13 +527,18 @@ function shift(){
 /* ---------- rows ---------- */
 const sums = list => tally(list).map(([c,v])=>c+' '+v.toLocaleString()).join(', ');
 function tally(list){ const t={}; list.forEach(x=>t[x.currency||'']=(t[x.currency||'']||0)+(+x.amount||0)); return Object.entries(t) }
-const stat = (label, list) => `<div class="stat"><span>${label}</span>${tally(list).map(([c,v])=>`<strong class="${v<0?'neg':''}">${esc(c)} ${v.toLocaleString()}</strong>`).join('') || '<strong>0</strong>'}</div>`;
+const stat = (label, list, parts) => `<div class="stat" ${parts ? tip(label, parts.map(([k, l]) => [k, sums(l) || 'None'])) : ''}><span>${label}</span>${tally(list).map(([c,v])=>`<strong class="${v<0?'neg':''}">${esc(c)} ${v.toLocaleString()}</strong>`).join('') || '<strong>0</strong>'}</div>`;
 const jobAmounts = (list, k) => list.map(t => { const p = payInfo(t); return {currency:p.b, amount: round2(p[k] ?? p.budget)} });
-function jobs(){
-  const all = of('task').filter(t=>t.pay && t.pay!=='retainer'), open = all.filter(t=>!settled(t)).sort((a,b)=>(a.date||'').localeCompare(b.date||'')), paid = all.filter(settled).sort((a,b)=>(b.paidOn||'').localeCompare(a.paidOn||''));
-  if(!all.length) return `<div class="head"><h2>Paid work</h2></div><div class="list"><div class="empty">Add a task and choose “Is this paid work?” to track budgets and payments here.</div></div>`;
-  return `<div class="head"><h2>Paid work</h2></div><div class="list">${open.map(row).join('') || '<div class="empty">Everything is paid.</div>'}</div>
-    ${paid.length?`<details class="fold" data-fold="jobs-paid" ${openFolds.has('jobs-paid')?'open':''}><summary>Paid (${paid.length})</summary><div class="list">${paid.map(row).join('')}</div></details>`:''}`;
+// Everything a client owes or has paid, in one list: paid jobs, monthly retainers and one-off payments, each tagged.
+function clientMoney(m){
+  const inM = x => (x.doneOn||x.date||'').startsWith(m), jobs = of('task').filter(t => t.pay && t.pay!=='retainer'), pays = of('payment');
+  const tagOf = o => o.kind==='task' ? 'Job' : o.auto ? 'Retainer' : 'One-off';
+  const open = [...jobs.filter(t => !settled(t)), ...pays.filter(x => x.status!=='Received')].sort((a,b) => (a.date||'9').localeCompare(b.date||'9'));
+  const fin = [...jobs.filter(settled), ...pays.filter(x => x.status==='Received' && inM(x))].sort((a,b) => (b.paidOn||b.doneOn||b.date||'').localeCompare(a.paidOn||a.doneOn||a.date||''));
+  const none = !open.length && !fin.length;
+  return `<div class="head ${none?'slim':''}"><h2>Money from clients</h2><button class="pill" data-add-money>${ic('plus',16)}Add</button></div>
+    ${none ? '' : `<div class="list">${open.map(o => row(o, tagOf(o))).join('') || '<div class="empty">Nothing is waiting to be paid.</div>'}</div>`}
+    ${fin.length?`<details class="fold" data-fold="money-in" ${openFolds.has('money-in')?'open':''}><summary>Received (${fin.length})</summary><div class="list">${fin.map(o => row(o, tagOf(o))).join('')}</div></details>`:''}`;
 }
 function dueCard(due){   // what is still to come from jobs, by when it is due: a bar per stage, the jobs behind it on hover
   if(!due.length) return '';
@@ -537,21 +547,93 @@ function dueCard(due){   // what is still to come from jobs, by when it is due: 
     ${tally(g.items).map(([c,v]) => `<div class="hbar" ${tip(g.label, [...g.items.filter(i => i.currency===c).map(i => [i.title, money(i.amount, c)]), ['Total', money(v, c)]])}><span class="track"><i data-w="${(v/top[c]*100).toFixed(1)}"></i></span><b>${money(v, c)}</b></div>`).join('')}
     <small>${g.items.map(i => `${esc(i.title)} ${nb(esc(i.currency)+' '+i.amount.toLocaleString(undefined,{maximumFractionDigits:2}))}`).join(' · ')}</small></div>`).join('')}</div>`;
 }
+/* ---------- savings goals: a plan of weekly or monthly amounts you tick off like tasks ---------- */
+const mondayOf = d => addDays(d, -((new Date(d+'T12:00').getDay()+6)%7));
+const goalSaved = g => round2((+g.saved||0) + Object.values(g.paid||{}).reduce((a,v) => a + (+v||0), 0));
+// The instalments still needed to reach the target, plus the ones already ticked. Each is keyed by its week (Monday) or month.
+function goalPlan(g){
+  if(!g.freq || !(+g.each > 0) || !g.begin || !(+g.target > 0)) return [];
+  const weekly = g.freq==='Weekly', paid = g.paid||{}, last = Object.keys(paid).sort().pop() || '', out = [];
+  let key = weekly ? mondayOf(g.begin) : g.begin.slice(0,7), left = Math.max(0, round2(+g.target - goalSaved(g)));
+  for(let i=0; i<520; i++){
+    const got = Object.hasOwn(paid, key);
+    if(!got && left <= 0 && key > last) break;
+    if(got) out.push({key, amt:+paid[key]||0, got:true});
+    else if(left > 0){ const a = round2(Math.min(+g.each, left)); left = round2(left - a); out.push({key, amt:a, got:false}) }
+    key = weekly ? addDays(key, 7) : addMonths(key, 1);
+  }
+  return out;
+}
+function goalRow(g){
+  const saved = goalSaved(g), target = +g.target || 0, c = g.currency || 'PKR', pct = target ? Math.max(0, Math.min(100, saved/target*100)) : 0;
+  const plan = goalPlan(g), weekly = g.freq==='Weekly', now = weekly ? mondayOf(today()) : today().slice(0,7);
+  const name = k => weekly ? (k===now ? 'This week' : 'Week of ' + SHORT(k)) : (k===now ? 'This month' : monthName(k));
+  const inst = p => `<label class="chk2 inst ${p.got?'got':''}"><input type="checkbox" data-gcheck="${g.id}|${p.key}" ${p.got?'checked':''}><span>${esc(name(p.key))}</span>
+    ${!p.got && p.key < now ? chip('Missed','bad') : ''}<b>${esc(money(p.amt, c))}</b></label>`;
+  const open = plan.filter(p => !p.got), show = new Set([...open.filter(p => p.key <= now), ...open.filter(p => p.key > now).slice(0,2), ...plan.filter(p => p.got && p.key >= now)].map(p => p.key));
+  const shown = plan.filter(p => show.has(p.key)), end = open.length ? open[open.length-1].key : '';
+  const reached = target > 0 && saved >= target;
+  const text = [nb(`${c} ${num(saved)} of ${num(target)}`), plan.length && `${g.freq==='Weekly' ? 'Every week' : 'Every month'} ${nb(money(+g.each, c))}`, end && !reached && 'Done by ' + (weekly ? SHORT(end) : monthName(end))].filter(Boolean).map(esc).join(' · ');
+  return `<div class="row goal"><div class="t"><span class="ttl">${esc(g.title)}</span><small class="meta">${reached ? chip(ic('check',12)+'Reached','good') : ''}<span>${text}</span></small>
+    <div class="bar" role="img" aria-label="${Math.round(pct)}% saved"><i data-w="${pct.toFixed(1)}"></i></div>
+    ${shown.length ? `<div class="insts">${shown.map(inst).join('')}</div>` : ''}
+    ${plan.length > shown.length ? `<details class="fold" data-fold="goal-${g.id}" ${openFolds.has('goal-'+g.id)?'open':''}><summary>All ${plan.length} instalments</summary><div class="insts">${plan.map(inst).join('')}</div></details>` : ''}</div>
+    <button class="icon" data-edit="${g.id}" aria-label="Edit ${esc(g.title)}">${ic('edit')}</button></div>`;
+}
+// Where the money went: one bar per reason, biggest first, per currency (they are never added together).
+function spendCard(exp, title){
+  if(!exp.length) return '';
+  const by = {}; exp.forEach(x => { const c = x.currency||'PKR', k = x.cat || 'Not sorted yet'; ((by[c] ||= {})[k] ||= []).push(x) });
+  return `<div class="card chart"><h3>${esc(title)}</h3>${Object.entries(by).map(([c, cats]) => {
+    const rows = Object.entries(cats).map(([k, l]) => [k, l, round2(l.reduce((a,x) => a + (+x.amount||0), 0))]).sort((a,b) => b[2]-a[2]), tot = rows.reduce((a,r) => a + r[2], 0) || 1, top = rows[0][2] || 1;
+    return `<div class="spg">${Object.keys(by).length > 1 ? `<h4>${esc(c)}</h4>` : ''}${rows.map(([k, l, v]) => `<div class="hbar" ${tip(k, [...l.slice().sort((a,b) => (+b.amount||0)-(+a.amount||0)).slice(0,6).map(x => [x.title, money(+x.amount||0, c)]), ['Total', money(v, c)], ['Share', Math.round(v/tot*100)+'%']])}>
+      <span class="lbl">${esc(k)}</span><span class="track"><i data-w="${(v/top*100).toFixed(1)}"></i></span><b>${money(v, c)}</b></div>`).join('')}</div>`;
+  }).join('')}</div>`;
+}
+// Money you are waiting for: finished jobs that are not fully paid, and client payments that have come due. Oldest first.
+function waitingList(){
+  const t0 = today();
+  const jobs = of('task').filter(t => t.done && t.pay && t.pay!=='retainer' && !settled(t)).map(t => { const p = payInfo(t);
+    return {o:t, title:t.title, who:get(t.client)?.title || '', cur:p.b, amt:p.left ?? p.budget, since:t.doneOn || t0, expect:t.expect || '', job:true} });
+  const pays = of('payment').filter(x => x.status!=='Received' && x.date && x.date <= t0).map(x =>
+    ({o:x, title:x.title, who:get(x.client)?.title || '', cur:x.currency || 'PKR', amt:+x.amount || 0, since:x.date, expect:'', job:false}));
+  return [...jobs, ...pays].sort((a,b) => a.since.localeCompare(b.since));
+}
+function waitingCard(){
+  const l = waitingList(); if(!l.length) return '';
+  const t0 = today(), plural = n => n===1 ? '' : 's';
+  const rows = l.map(w => {
+    const n = daysBetween(w.since, t0), late = n >= 7 || (w.expect && w.expect < t0);
+    const how = w.job ? (n<=0 ? 'Finished today' : `Finished ${n} day${plural(n)} ago`) : (n<=0 ? 'Due today' : `Due ${n} day${plural(n)} ago`);
+    const exp = w.expect ? (w.expect < t0 ? `Promised ${fmtDate(w.expect)}, late` : `Expected ${rel(w.expect)}`) : '';
+    return `<div class="dlr wr ${late?'late':''}"><div class="dlm"><span class="dln">${esc(w.title)}</span><span class="dld">${[w.who, how, exp].filter(Boolean).map(esc).join(' · ')}</span></div>
+      <b class="wa">${w.amt ? esc(money(w.amt, w.cur)) : 'No amount'}</b><button class="pill sm" data-gotpaid="${w.o.id}" aria-label="Mark ${esc(w.title)} as paid">${ic('check',14)}Got paid</button></div>`;
+  }).join('');
+  return `<div class="card chart wait"><h3>Waiting for payment</h3><div class="dlsum"><strong>${l.length}</strong><span>${l.length===1?'payment':'payments'} · ${esc(sums(l.map(w => ({currency:w.cur, amount:w.amt}))) || 'no amount set')}</span></div>${rows}</div>`;
+}
+function markPaid(t){
+  const p = payInfo(t); if(!p) return;
+  if(p.pay==='stages' && p.stages.some(x => !x.got)) return askStages(t, p);
+  if(save(normPay({...t, pay:'paid'}))) toast('Marked as paid.');
+}
+const withBills = (exp, bills) => [...exp, ...bills.map(b => ({...b, cat:'Bills'}))];
+const spentParts = exp => [...new Set(exp.map(x => x.cat || 'Not sorted yet'))].map(k => [k, exp.filter(x => (x.cat || 'Not sorted yet')===k)]).sort((a,b) => b[1].length-a[1].length);
 function clientSummary(id){
   const r = of('revision').filter(x=>x.client===id && x.status!=='Sent').length;
   const owed = sums(of('payment').filter(x=>x.client===id && x.status!=='Received'));
   return [r&&r+' pending revision(s)', owed&&'owes '+owed].filter(Boolean).join(', ');
 }
 
-function row(o){
+function row(o, tag=''){
+  if(o.kind==='goal') return goalRow(o);
   const k = KINDS[o.kind], st = k.f.find(f=>f.n==='status'), dl = k.f.find(f=>f.n==='date');
   const done = isDone(o), late = !done && DONE[o.kind] && o.date && o.date < today();
   const text = [get(o.client)?.title, o.amount && nb(`${o.currency} ${num(o.amount)}`),
     o.target && nb(`${o.currency} ${num(o.saved)} of ${num(o.target)}`),
     o.start && nb(`${fmtTime(o.start)} to ${fmtTime(o.end)}`), o.kind!=='routine' && o.time && nb(fmtTime(o.time)), o.kind==='client' && +o.retainer>0 && nb(`Retainer ${o.rcur||'PKR'} ${num(o.retainer)}/month`), o.kind==='client' && clientSummary(o.id),
-    dl && o.date && nb((dl.label==='Due'?'Due ':'')+rel(o.date)), o.type, o.step, o.repeat==='Monthly'&&'Monthly', o.kind==='task' && waitingLine(o)]
+    dl && o.date && nb((dl.label==='Due'?'Due ':'')+rel(o.date)), o.kind==='expense' && o.cat, o.type, o.step, o.repeat==='Monthly'&&'Monthly', o.kind==='task' && waitingLine(o)]
     .filter(Boolean).map(esc).join(' · ');
-  const chips = (o.kind==='task' ? payChip(o) : '') + (late ? chip(ic('alert',12)+'Overdue','bad') : '') + (o.priority==='Urgent' ? chip(ic('alert',12)+'Urgent','bad') : o.priority==='Low' ? chip('Low') : '');
+  const chips = (tag ? chip(tag, tag==='Retainer' ? 'hi' : '') : '') + (o.kind==='task' ? payChip(o) : '') + (late ? chip(ic('alert',12)+'Overdue','bad') : '') + (o.priority==='Urgent' ? chip(ic('alert',12)+'Urgent','bad') : o.priority==='Low' ? chip('Low') : '');
   const pct = o.target ? Math.max(0, Math.min(100, (+o.saved||0)/(+o.target)*100)) : null;
   return `<div class="row ${done?'done':''} ${late?'late':''}">
     ${o.kind==='task'||DONE[o.kind] ? chk(`data-check="${o.id}"`, done, 'Done: '+o.title) : ''}
@@ -617,7 +699,7 @@ function review(){
   const w = iso(new Date(Date.now()-6*864e5)), t = of('task');
   const stuck = sortTasks(t.filter(x=>!x.done && x.moved>=3));
   const last7 = daysIn(addDays(today(), -6), today()), done7 = t.filter(x=>x.done && x.doneOn>=w).length, over = t.filter(x=>!x.done && x.date<today()).length;
-  return deadlineChart() + `<div class="stats"><div class="stat"><span>Tasks done, last 7 days</span><strong>${done7}</strong></div>
+  return waitingCard() + deadlineChart() + `<div class="stats"><div class="stat"><span>Tasks done, last 7 days</span><strong>${done7}</strong></div>
     <div class="stat ${over?'bad':''}"><span>Overdue</span><strong>${over}</strong></div></div>
     <div class="card chart"><h3>Tasks done each day, last 7 days</h3>${done7 ? bars(last7.map(d => t.filter(x => x.done && x.doneOn===d).length), last7.map(d => ({name:fmtDate(d), label:new Date(d+'T12:00').toLocaleDateString(undefined,{weekday:'narrow'})})), 'Tasks done', true) : '<p class="hint">Finish a task and it shows here.</p>'}</div>
     ${stuck.length?`<div class="head"><h2>Stuck: split, schedule or delete</h2></div><div class="list">${stuck.map(x=>taskRow(x)).join('')}</div>`:''}`;
@@ -634,13 +716,30 @@ const asSeed = o => ({...o, _u:0, _seed:true});   // seeds never overwrite data 
 /* ---------- grow ---------- */
 const IDEAS = ['Walk outside for 15 minutes, no phone','Call or message an old friend','Teach someone one thing you learned','Read 5 pages of a non-work book','Clear one small corner of your desk','Stretch for 5 minutes and drink water','Write down three things that went well','Cook or try something new','Sketch an idea just for fun','Spend 30 minutes with family, phones away','Message one old client to say hello','Try one new tool for 20 minutes'];
 const idea = () => IDEAS[(Math.floor(new Date(today())/864e5)+skip)%IDEAS.length];
-function streak(h){ const s=new Set(h.days||[]); let d=s.has(today())?today():prev(today()), n=0; while(s.has(d)){n++; d=prev(d)} return n }
+// A streak counts the days you did it. One missed day in a row is forgiven (it does not count, but it does not break the streak);
+// two in a row end it. Today never counts against you until it is over.
+function streak(h){
+  const s = new Set(h.days||[]); let d = s.has(today()) ? today() : prev(today()), n = 0;
+  for(;;){ if(s.has(d)){ n++; d = prev(d) } else if(s.has(prev(d))) d = prev(d); else break }
+  return n;
+}
+// "Forgot to tick yesterday?": yesterday's unticked habits, one tap each. Gone once ticked or dismissed.
+const CU = 'myday:catchup';
+function catchUp(){
+  const y = prev(today());
+  if(day!==today() || readJSON(CU,'')===y) return '';
+  const miss = of('habit').filter(h => (!h.since || h.since<=y) && !(h.days||[]).includes(y));
+  if(!miss.length) return '';
+  return `<div class="card catch"><h3>Forgot to tick yesterday?</h3><p class="hint">Tick what you did on ${esc(fmtDate(y))}. It counts toward your streak.</p>
+    ${miss.map(h => `<label class="chk2"><input type="checkbox" data-hy="${h.id}"> ${esc(h.title)}</label>`).join('')}
+    <button class="linkbtn" data-catch-off>I did not do the rest</button></div>`;
+}
 function habitRow(h){
   const s=new Set(h.days||[]); let d=day, dots='';
-  for(let i=0;i<7;i++){ dots=`<i class="${s.has(d)?'on':''}"></i>`+dots; d=prev(d) }
+  for(let i=0;i<7;i++){ dots=`<button type="button" class="dot ${s.has(d)?'on':''}" data-hd="${h.id}|${d}" aria-pressed="${s.has(d)}" aria-label="${esc(h.title)}, ${esc(fmtDate(d))}" ${d>today()?'disabled':''}></button>`+dots; d=prev(d) }
   const n = streak(h);
   return `<div class="row">${chk(`data-habit="${h.id}"`, s.has(day), 'Done: '+h.title, day>today())}
-  <div class="t"><span class="ttl">${esc(h.title)}</span><small class="meta"><span class="dots" role="img" aria-label="Last 7 days">${dots}</span><span>${n} day streak</span></small></div>
+  <div class="t"><span class="ttl">${esc(h.title)}</span><small class="meta"><span class="dots" role="group" aria-label="Last 7 days. Tap a day to tick or untick it.">${dots}</span><span>${n} day streak</span></small></div>
   <button class="icon" data-edit="${h.id}" aria-label="Edit ${esc(h.title)}">${ic('edit')}</button></div>`;
 }
 const habits = group => { const l = of('habit').filter(h=>h.group===group); return l.length ? `<div class="head"><h2>${group}</h2></div><div class="list">${l.map(habitRow).join('')}</div>` : '' };
@@ -692,6 +791,7 @@ function reportView(){
   const got = of('payment').filter(x => x.status==='Received' && inP(x.doneOn||x.date));
   const jobsPaid = T.filter(t => t.pay==='paid' && inP(t.paidOn)), stagesIn = stageMoney(T, inP);
   const bills = of('bill').filter(x => x.status==='Paid' && inP(x.doneOn||x.date)), exp = of('expense').filter(x => inP(x.date));
+  const spent = withBills(exp, bills);
   const net = [...got, ...jobAmounts(jobsPaid,'budget'), ...stagesIn, ...[...bills, ...exp].map(x=>({...x, amount:-x.amount}))];
   const pc = (a,b) => b ? Math.round(a/b*100)+'%' : 'none';
   const tile = (l,v,s='') => `<div class="stat"><span>${l}</span><strong>${v}</strong>${s?`<small>${s}</small>`:''}</div>`;
@@ -707,8 +807,9 @@ function reportView(){
     <small class="meta"><span>${x.got} of ${x.poss} days${x.best>1?' · best run '+x.best:''}</span></small><div class="bar" role="img" aria-label="${x.pct}%"><i data-w="${x.pct}"></i></div></div><span class="pct">${x.pct}%</span></div>`).join('')}</div>` : ''}
   <div class="head"><h2>Money</h2></div>
   ${flowChart(bk, P.from, P.to, 'Money in and out '+(rep.range==='year'?'per month':'per day'))}
-  <div class="stats">${stat('Received from clients', got)}${stat('Jobs paid', [...jobAmounts(jobsPaid,'budget'), ...stagesIn])}${stat('Bills paid', bills)}${stat('Spent', exp)}</div>
+  <div class="stats">${stat('Received from clients', got)}${stat('Jobs paid', [...jobAmounts(jobsPaid,'budget'), ...stagesIn])}${stat('Spent (expenses and bills paid)', spent, spentParts(spent))}</div>
   <div class="stats one">${stat('Net: received and jobs paid, minus bills and spending', net)}</div>
+  ${spendCard(spent, 'Where the money went')}
   <p class="note">Weeks run Monday to Sunday. Habit percentages count from the day each habit was added.</p>`;
 }
 
@@ -719,7 +820,7 @@ const VIEWS = {
     return `<div class="daynav"><button class="icon" data-day="-1" aria-label="Previous day">${ic('left')}</button>
       <input type="date" id="day" value="${day}" aria-label="Choose a day"><button class="icon" data-day="1" aria-label="Next day">${ic('right')}</button>
       ${isToday?'':'<button class="pill" data-today>Back to today</button>'}</div>
-    ${nowCard()}${taskList()}
+    ${nowCard()}${taskList()}${day===today() ? waitingCard() : ''}
     <div class="head"><h2>Timetable <span class="count">${b.filter(x=>x.done).length}/${b.length} done</span></h2>
       <span class="btns">${isToday?'<button class="pill" data-shift>Running late +30 min</button>':''}<button class="pill" data-block="new">${ic('plus',16)}Add for this day</button></span></div>
     ${strip(b)}
@@ -727,7 +828,7 @@ const VIEWS = {
       return `<div class="row ${x.done?'done':''} ${live?'cur':''}">${chk(`data-tick="${x.id}"`, x.done, 'Done: '+x.title)}
       <div class="t"><span class="ttl">${esc(x.title)}</span><small class="meta">${live?chip('Now','hi'):''}<span>${fmtTime(x.start)} to ${fmtTime(x.end)}</span></small></div>
       <button class="icon" data-block="${x.id}" aria-label="Edit ${esc(x.title)}">${ic('edit')}</button></div>`}).join('') || '<div class="empty">Set up your Routine tab once, and it appears here every day.</div>'}</div>
-    ${allHabits()}
+    ${catchUp()}${allHabits()}
     ${section('revision', of('revision').filter(r=>r.status!=='Sent'), 'Pending revisions')}
     ${section('bill', of('bill').filter(x=>x.status!=='Paid' && x.date<=end), 'Due to pay')}`;
   },
@@ -738,25 +839,26 @@ const VIEWS = {
     const got = of('payment').filter(x=>x.status==='Received' && inM(x)), paid = of('bill').filter(x=>x.status==='Paid' && inM(x));
     const exp = of('expense').filter(x=>x.date?.startsWith(m));
     const jobsIn = [...jobAmounts(of('task').filter(t=>t.pay==='paid' && (t.paidOn||'').startsWith(m)), 'budget'), ...stageMoney(of('task'), d => d.startsWith(m))];
+    const spent = withBills(exp, paid);
     const net = [...got, ...jobsIn, ...[...paid, ...exp].map(x=>({...x,amount:-x.amount}))];
     const open = of('task').filter(t=>t.pay && t.pay!=='retainer' && !settled(t)), due = dueByStage(open);
-    return `<div class="stats">${stat('Received from clients',got)}${stat('Jobs paid in '+monthName(m), jobsIn)}${stat('Bills paid',paid)}${stat('Spent',exp)}</div>
+    return `<div class="stats">${stat('Received from clients',got)}${stat('Jobs paid in '+monthName(m), jobsIn)}${stat('Spent (expenses and bills paid)',spent,spentParts(spent))}</div>
     <div class="stats one">${stat('Net: received and jobs paid, minus bills and spending',net)}</div>
     ${(() => { const ms = Array.from({length:6}, (_,i) => addMonths(m, i-5)); return flowChart(ms.map(x => ({label:monthName(x).slice(0,3), name:monthName(x), test:d => d.slice(0,7)===x})), ms[0]+'-01', addDays(addMonths(m,1)+'-01', -1), 'Money in and out, last 6 months') })()}
     <div class="head"><h2>Open balances</h2></div>
-    <div class="stats">${stat('Clients owe you', of('payment').filter(x=>x.status!=='Received'))}${stat('You still have to pay', of('bill').filter(x=>x.status!=='Paid'))}
-    ${retainerClients().length ? stat('Monthly retainers', retainerClients().map(c => ({currency:c.rcur||'PKR', amount:+c.retainer}))) : ''}
-    ${stat('Total due on jobs', jobAmounts(open, 'left'))}</div>
-    ${dueCard(due)}
-    ${jobs()}
-    ${section('payment', of('payment').filter(x=>x.status!=='Received' || inM(x)))}${section('bill', of('bill').filter(x=>x.status!=='Paid' || inM(x)))}
-    ${section('expense', exp, 'Expenses in '+monthName(m))}${section('goal')}`;
+    <div class="stats">${(() => { const pend = of('payment').filter(x=>x.status!=='Received'), jobsOwed = jobAmounts(open, 'left');
+      return stat('Clients owe you', [...pend, ...jobsOwed], [['Paid jobs', jobsOwed], ['Retainers', pend.filter(x=>x.auto)], ['Other payments', pend.filter(x=>!x.auto)]]) })()}${stat('You still have to pay', of('bill').filter(x=>x.status!=='Paid'))}</div>
+    ${waitingCard()}${dueCard(due)}
+    ${clientMoney(m)}
+    ${section('bill', of('bill').filter(x=>x.status!=='Paid' || inM(x)))}
+    ${section('expense', exp, 'Expenses in '+monthName(m))}${spendCard(spent, 'Where the money went in '+monthName(m))}${section('goal')}`;
   },
   Grow(){
     return `<section class="now idea"><div class="nowtop"><span class="live">Try today</span></div><h2>${esc(idea())}</h2>
       <div class="btns"><button class="main" data-idea>Add to tasks</button><button class="ghostw" data-another>Another one</button></div></section>
     <div class="head"><h2>Daily checks for ${esc(rel(day))}</h2><button class="pill" data-add="habit">${ic('plus',16)}Add habit</button></div>
-    ${allHabits() || `<div class="empty"><p>No habits yet.</p><button class="main" data-starter>Add default habits</button></div>`}
+    <p class="hint">Forgot to tick a day? Tap any of the last 7 dots. One missed day in a row will not break your streak.</p>
+    ${catchUp()}${allHabits() || `<div class="empty"><p>No habits yet.</p><button class="main" data-starter>Add default habits</button></div>`}
     ${habitHeat()}
     ${section('learn')}`;
   },
@@ -832,7 +934,7 @@ function form(fields, o, onSave, onDelete, title){
     if(f.type==='sum') return `<div class="paysum" data-f="${f.n}" aria-live="polite"></div>`;
     if(f.type==='plan') return `<div class="plan" data-f="${f.n}"></div>`;
     const v = o[f.n] ?? '';
-    const sel = opts => `<select name="${f.n}">${opts.map(([val,l])=>`<option value="${esc(val)}" ${val===v?'selected':''}>${esc(l)}</option>`).join('')}</select>`;
+    const sel = opts => `<select name="${f.n}" ${f.req?'required':''}>${opts.map(([val,l])=>`<option value="${esc(val)}" ${val===v?'selected':''}>${esc(l)}</option>`).join('')}</select>`;
     const el = f.type==='select' ? sel(f.opts.map(x=>Array.isArray(x)?x:[x,x]))
       : f.type==='client' ? sel([['','No client'],...of('client').map(c=>[c.id,c.title])])
       : f.type==='textarea' ? `<textarea name="${f.n}">${esc(v)}</textarea>`
@@ -898,22 +1000,45 @@ function form(fields, o, onSave, onDelete, title){
 }
 dlg.addEventListener('click', e => { if(e.target===dlg) dlg.close() });
 
+// One Add for money from clients: a payment (a retainer is added for you each month) or a paid job (which lives in Tasks).
+function addMoney(){
+  dlg.innerHTML = `<form method="dialog" aria-labelledby="dlgt"><h3 id="dlgt">What are you adding?</h3>
+    <div class="actions col"><button class="main" value="payment">A payment from a client</button><button value="job">A paid job</button><button value="x" formnovalidate>Cancel</button></div></form>`;
+  dlg.returnValue = '';
+  dlg.onclose = () => {
+    const v = dlg.returnValue;
+    if(v==='payment') form(KINDS.payment.f, {id:uid(), kind:'payment', date: month===today().slice(0,7) ? today() : month+'-01'}, n => save(normPay(n)), null, 'New client payment');
+    else if(v==='job') form(KINDS.task.f, {id:uid(), kind:'task', date:today(), pay:'unpaid'}, n => save(normPay(n)), null, 'New paid job');
+    else render();
+  };
+  dlg.showModal();
+}
 const editItem = id => { const o = get(id); if(o) form(KINDS[o.kind].f, o, n => save(normPay(n)), () => remove(o.id), 'Edit '+ONE[o.kind]) };
 // When a paid job is ticked off, ask the one question that matters: has the rest been paid?
 function askPaid(t){
   const p = payInfo(t); if(!p || settled(t)) return;
   if(p.pay==='stages' && p.stages.some(x => !x.got)) return askStages(t, p);
   const due = p.budget ? `Still due on completion: <b>${money(p.left ?? p.budget, p.b)}</b>${p.eq!==null ? ` (≈ ${money(p.eq, other(p.b))})` : ''}.` : 'No budget was entered for this job.';
-  dlg.innerHTML = `<form method="dialog" aria-labelledby="dlgt"><h3 id="dlgt">Was “${esc(t.title)}” paid?</h3><p class="ask">${due}</p>
-    <div class="actions"><button class="main" value="paid">Yes, paid in full</button><button value="later">Not yet</button><button value="edit">Edit payment</button></div></form>`;
+  dlg.innerHTML = `<form method="dialog" aria-labelledby="dlgt"><h3 id="dlgt">“${esc(t.title)}” is done. Is the payment in?</h3><p class="ask">${due}</p>
+    ${expectField(t)}
+    <div class="actions"><button class="main" value="paid">Payment received</button><button value="wait">Still waiting</button><button value="edit">Edit payment</button></div></form>`;
   dlg.returnValue = '';
   dlg.onclose = () => {
     const v = dlg.returnValue, cur = get(t.id);
     if(v==='paid' && cur) save(normPay({...cur, pay:'paid'}));
+    else if(v==='wait' && cur) waitFor(cur);
     else if(v==='edit') editItem(t.id);
     else render();
   };
+  noEnter();
   dlg.showModal();
+}
+// "Still waiting": remember when the client said they would pay, and the job shows under Waiting for payment until it does.
+const expectField = t => `<div class="fields"><label><span>If still waiting: when will the client pay? (optional)</span><input type="date" name="expect" value="${esc(t.expect||'')}"></label></div>`;
+const noEnter = () => dlg.querySelector('[name=expect]')?.addEventListener('keydown', e => { if(e.key==='Enter') e.preventDefault() });   // Enter must not pick "Payment received"
+function waitFor(cur){
+  const expect = dlg.querySelector('[name=expect]')?.value || '';
+  if(expect!==(cur.expect||'') ? save({...cur, expect}) : (render(), true)) toast('It stays under Waiting for payment until it arrives.');
 }
 // A job paid in stages: delivering it usually releases one or more stages, so ask which ones arrived.
 function askStages(t, p){
@@ -921,7 +1046,8 @@ function askStages(t, p){
   dlg.innerHTML = `<form method="dialog" aria-labelledby="dlgt"><h3 id="dlgt">Which payments came in for “${esc(t.title)}”?</h3>
     <p class="ask">Still due: <b>${money(p.left, p.b)}</b>${p.eq!==null ? ` (≈ ${money(p.eq, other(p.b))})` : ''}. Tick what you have received.</p>
     <div class="stagepick">${open.map(x => `<label class="chk2"><input type="checkbox" value="${esc(x.id)}"> ${esc(x.label || 'Stage')} · ${money(x.amt, p.b)}</label>`).join('')}</div>
-    <div class="actions"><button class="main" value="save">Save</button><button value="later">Not yet</button><button value="edit">Edit payment</button></div></form>`;
+    ${expectField(t)}
+    <div class="actions"><button class="main" value="save">Save what came in</button><button value="wait">Still waiting</button><button value="edit">Edit payment</button></div></form>`;
   dlg.returnValue = '';
   dlg.onclose = () => {
     const v = dlg.returnValue, cur = get(t.id);
@@ -929,9 +1055,11 @@ function askStages(t, p){
       const ids = new Set([...dlg.querySelectorAll('.stagepick input:checked')].map(x => x.value));
       save(normPay({...cur, plan:(cur.plan||[]).map(x => ids.has(x.id) ? {...x, got:true, on:today()} : x)}));
     }
+    else if(v==='wait' && cur) waitFor(cur);
     else if(v==='edit') editItem(t.id);
     else render();
   };
+  noEnter();
   dlg.showModal();
 }
 function setDone(o, done){
@@ -976,6 +1104,9 @@ app.addEventListener('click', e => {
   if('idea' in d){ save({id:'idea-'+today()+'-'+skip, kind:'task', title:idea(), priority:'Low', date:today()}); toast('Added to today\'s tasks.') }
   if('starter' in d) saveMany(DEFAULTS);
   if(d.finish) setDone(get(d.finish), true);
+  if(d.hd){ const [id, dd] = d.hd.split('|'), h = get(id); if(h && dd<=today()){ const s = new Set(h.days||[]); s.has(dd) ? s.delete(dd) : s.add(dd); save({...h, days:[...s]}) } }
+  if('catchOff' in d){ try { localStorage.setItem(CU, JSON.stringify(prev(today()))) } catch {} render() }
+  if(d.gotpaid){ const o = get(d.gotpaid); if(o) o.kind==='task' ? markPaid(o) : setStatus(o, 'Received') }
   if(d.up) move(d.up,-1);
   if(d.down) move(d.down,1);
   if(d.later){const t=get(d.later); save({...t, date:addDays(t.date>today()?t.date:today(),1), moved:(t.moved||0)+1, order:null})}
@@ -984,8 +1115,10 @@ app.addEventListener('click', e => {
   if(d.add){
     const k = KINDS[d.add], o = {id:uid(), kind:d.add};
     if(k.f.some(f=>f.n==='date')) o.date = tab==='Money' ? (month===today().slice(0,7) ? today() : month+'-01') : day;
+    if(d.add==='goal') o.begin = today();
     form(k.f, o, n => save(normPay(n)), null, 'New '+ONE[d.add]);
   }
+  if('addMoney' in d) addMoney();
   if(d.edit) editItem(d.edit);
   if(d.block){
     const b = blocks(), old = b.find(x=>x.id===d.block);
@@ -1023,6 +1156,14 @@ app.addEventListener('change', e => {
   if(d.lockAfter!==undefined && lockCfg){ saveLock({...lockCfg, after:+t.value}); toast('Saved.') }
   if(d.tick) saveDay(blocks().map(x=>x.id===d.tick?{...x,done:t.checked}:x));
   if(d.habit){const h=get(d.habit); save({...h, days: t.checked ? [...new Set([...(h.days||[]),day])] : (h.days||[]).filter(x=>x!==day)})}
+  if(d.hy){ const h = get(d.hy), y = prev(today()); if(h && t.checked) save({...h, days:[...new Set([...(h.days||[]), y])]}) }
+  if(d.gcheck){
+    const [id, key] = d.gcheck.split('|'), g = get(id); if(!g) return;
+    const paid = {...(g.paid||{})};
+    if(t.checked) paid[key] = goalPlan(g).find(p => p.key===key)?.amt ?? (+g.each||0); else delete paid[key];
+    const n = {...g, paid}, was = goalSaved(g) >= +g.target;
+    if(save(n) && t.checked && !was && +g.target > 0 && goalSaved(n) >= +g.target) toast(`Goal reached: ${g.title}. Well done.`);
+  }
   if(d.status) setStatus(get(d.status), t.value);
   if(d.check){const o=get(d.check); o.kind==='task' ? setDone(o, t.checked) : setStatus(o, DONE[o.kind][t.checked?0:1])}
 });
