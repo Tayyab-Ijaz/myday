@@ -725,22 +725,22 @@ function streak(h){
   for(;;){ if(s.has(d)){ n++; d = prev(d) } else if(s.has(prev(d))) d = prev(d); else break }
   return n;
 }
-// "Forgot to tick yesterday?": yesterday's unticked habits, one tap each. Gone once ticked or dismissed.
-const CU = 'myday:catchup';
-function catchUp(){
-  const y = prev(today());
-  if(day!==today() || readJSON(CU,'')===y) return '';
-  const miss = of('habit').filter(h => (!h.since || h.since<=y) && !(h.days||[]).includes(y));
-  if(!miss.length) return '';
-  return `<div class="card catch"><h3>Forgot to tick yesterday?</h3><p class="hint">Tick what you did on ${esc(fmtDate(y))}. It counts toward your streak.</p>
-    ${miss.map(h => `<label class="chk2"><input type="checkbox" data-hy="${h.id}"> ${esc(h.title)}</label>`).join('')}
-    <button class="linkbtn" data-catch-off>I did not do the rest</button></div>`;
+// History stays honest: a habit can be ticked for today and yesterday only. A tick made after the day has ended is saved as
+// "late" (hollow dot, counted in Reports). Older days are locked, but a mistake can always be unticked.
+const habitLocked = (h, d) => d > today() || (!(h.days||[]).includes(d) && d < prev(today()));
+function tickHabit(h, d, on){
+  if(on && habitLocked(h, d)) return;
+  const days = new Set(h.days||[]), late = new Set(h.late||[]);
+  if(on){ days.add(d); d < today() ? late.add(d) : late.delete(d) } else { days.delete(d); late.delete(d) }
+  save({...h, days:[...days], late:[...late]});
 }
+const lockNote = () => day < prev(today()) && of('habit').length ? '<p class="hint">This day is locked: only today and yesterday can be ticked. You can still untick a mistake.</p>' : '';
 function habitRow(h){
-  const s=new Set(h.days||[]); let d=day, dots='';
-  for(let i=0;i<7;i++){ dots=`<button type="button" class="dot ${s.has(d)?'on':''}" data-hd="${h.id}|${d}" aria-pressed="${s.has(d)}" aria-label="${esc(h.title)}, ${esc(fmtDate(d))}" ${d>today()?'disabled':''}></button>`+dots; d=prev(d) }
+  const s=new Set(h.days||[]), lt=new Set(h.late||[]); let d=day, dots='';
+  for(let i=0;i<7;i++){ const on=s.has(d), late=on&&lt.has(d);
+    dots=`<button type="button" class="dot ${on?'on':''} ${late?'late':''}" data-hd="${h.id}|${d}" aria-pressed="${on}" aria-label="${esc(h.title)}, ${esc(fmtDate(d))}${late?', ticked late':''}" ${habitLocked(h,d)?'disabled':''}></button>`+dots; d=prev(d) }
   const n = streak(h);
-  return `<div class="row">${chk(`data-habit="${h.id}"`, s.has(day), 'Done: '+h.title, day>today())}
+  return `<div class="row">${chk(`data-habit="${h.id}"`, s.has(day), 'Done: '+h.title, habitLocked(h, day))}
   <div class="t"><span class="ttl">${esc(h.title)}</span><small class="meta"><span class="dots" role="group" aria-label="Last 7 days. Tap a day to tick or untick it.">${dots}</span><span>${n} day streak</span></small></div>
   <button class="icon" data-edit="${h.id}" aria-label="Edit ${esc(h.title)}">${ic('edit')}</button></div>`;
 }
@@ -780,20 +780,20 @@ function habitStats(P){
     if(from > to) return null;
     const ds = daysIn(from, to), set = new Set(h.days||[]);
     let best = 0, run = 0; ds.forEach(d => { run = set.has(d) ? run+1 : 0; best = Math.max(best, run) });
-    const got = ds.filter(d => set.has(d)).length;
-    return {h, poss:ds.length, got, best, pct:Math.round(got/ds.length*100)};
+    const got = ds.filter(d => set.has(d)).length, lt = new Set(h.late||[]), late = ds.filter(d => set.has(d) && lt.has(d)).length;
+    return {h, poss:ds.length, got, late, best, pct:Math.round(got/ds.length*100)};
   }).filter(Boolean);
 }
 function reportView(){
   const P = period(), inP = d => !!d && d >= P.from && d <= P.to, T = of('task');
   const doneT = T.filter(t => t.done && inP(t.doneOn)), planned = T.filter(t => inP(t.date)), plannedDone = planned.filter(t => t.done);
   const bk = buckets(P), counts = bk.map(b => doneT.filter(t => b.test(t.doneOn)).length);
-  const hs = habitStats(P), hGot = hs.reduce((s,x)=>s+x.got,0), hPoss = hs.reduce((s,x)=>s+x.poss,0);
+  const hs = habitStats(P), hGot = hs.reduce((s,x)=>s+x.got,0), hPoss = hs.reduce((s,x)=>s+x.poss,0), hLate = hs.reduce((s,x)=>s+x.late,0);
   const dayItems = of('day').filter(x => inP(x.id.slice(4))), bl = dayItems.flatMap(x => x.blocks||[]);
   const got = of('payment').filter(x => x.status==='Received' && inP(x.doneOn||x.date));
   const jobsPaid = T.filter(t => t.pay==='paid' && inP(t.paidOn)), stagesIn = stageMoney(T, inP);
   const bills = of('bill').filter(x => x.status==='Paid' && inP(x.doneOn||x.date)), exp = of('expense').filter(x => inP(x.date));
-  const spent = withBills(exp, bills);
+  const spent = withBills(exp, bills), jobsRecv = [...jobAmounts(jobsPaid,'budget'), ...stagesIn];
   const net = [...got, ...jobAmounts(jobsPaid,'budget'), ...stagesIn, ...[...bills, ...exp].map(x=>({...x, amount:-x.amount}))];
   const pc = (a,b) => b ? Math.round(a/b*100)+'%' : 'none';
   const tile = (l,v,s='') => `<div class="stat"><span>${l}</span><strong>${v}</strong>${s?`<small>${s}</small>`:''}</div>`;
@@ -804,12 +804,12 @@ function reportView(){
     ${tile('Still open', planned.length-plannedDone.length, 'planned in this period')}${tile('Revisions sent', sent)}</div>
   <div class="card chart"><h3>Tasks done ${rep.range==='year'?'per month':'per day'}</h3>${doneT.length ? bars(counts, bk) : '<p class="hint">No tasks were completed in this period.</p>'}</div>
   <div class="head"><h2>Habits</h2></div>
-  <div class="stats">${tile('Habit consistency', pc(hGot, hPoss), hPoss ? `${hGot} of ${hPoss} daily checks` : 'no habits yet')}${tile('Timetable', pc(bl.filter(b=>b.done).length, bl.length), bl.length ? `${bl.filter(b=>b.done).length} of ${bl.length} blocks ticked` : 'no days with a timetable')}</div>
+  <div class="stats">${tile('Habit consistency', pc(hGot, hPoss), hPoss ? `${hGot} of ${hPoss} daily checks` + (hLate ? `, ${hLate} ticked late` : '') : 'no habits yet')}${tile('Timetable', pc(bl.filter(b=>b.done).length, bl.length), bl.length ? `${bl.filter(b=>b.done).length} of ${bl.length} blocks ticked` : 'no days with a timetable')}</div>
   ${hs.length ? `<div class="list">${hs.sort((x,y)=>y.pct-x.pct).map(x=>`<div class="row"><div class="t"><span class="ttl">${esc(x.h.title)}</span>
     <small class="meta"><span>${x.got} of ${x.poss} days${x.best>1?' · best run '+x.best:''}</span></small><div class="bar" role="img" aria-label="${x.pct}%"><i data-w="${x.pct}"></i></div></div><span class="pct">${x.pct}%</span></div>`).join('')}</div>` : ''}
   <div class="head"><h2>Money</h2></div>
   ${flowChart(bk, P.from, P.to, 'Money in and out '+(rep.range==='year'?'per month':'per day'))}
-  <div class="stats">${stat('Received from clients', got)}${stat('Jobs paid', [...jobAmounts(jobsPaid,'budget'), ...stagesIn])}${stat('Spent (expenses and bills paid)', spent, spentParts(spent))}</div>
+  <div class="stats">${stat('Received from clients', [...got, ...jobsRecv], [['Paid jobs', jobsRecv], ['Retainers', got.filter(x=>x.auto)], ['Other payments', got.filter(x=>!x.auto)]])}${stat('Spent (expenses and bills paid)', spent, spentParts(spent))}</div>
   <div class="stats one">${stat('Net: received and jobs paid, minus bills and spending', net)}</div>
   ${spendCard(spent, 'Where the money went')}
   <p class="note">Weeks run Monday to Sunday. Habit percentages count from the day each habit was added.</p>`;
@@ -830,7 +830,7 @@ const VIEWS = {
       return `<div class="row ${x.done?'done':''} ${live?'cur':''}">${chk(`data-tick="${x.id}"`, x.done, 'Done: '+x.title)}
       <div class="t"><span class="ttl">${esc(x.title)}</span><small class="meta">${live?chip('Now','hi'):''}<span>${fmtTime(x.start)} to ${fmtTime(x.end)}</span></small></div>
       <button class="icon" data-block="${x.id}" aria-label="Edit ${esc(x.title)}">${ic('edit')}</button></div>`}).join('') || '<div class="empty">Set up your Routine tab once, and it appears here every day.</div>'}</div>
-    ${catchUp()}${allHabits()}
+    ${lockNote()}${allHabits()}
     ${section('revision', of('revision').filter(r=>r.status!=='Sent'), 'Pending revisions')}
     ${section('bill', of('bill').filter(x=>x.status!=='Paid' && x.date<=end), 'Due to pay')}`;
   },
@@ -844,7 +844,7 @@ const VIEWS = {
     const spent = withBills(exp, paid);
     const net = [...got, ...jobsIn, ...[...paid, ...exp].map(x=>({...x,amount:-x.amount}))];
     const open = of('task').filter(t=>t.pay && t.pay!=='retainer' && !settled(t)), due = dueByStage(open);
-    return `<div class="stats">${stat('Received from clients',got)}${stat('Jobs paid in '+monthName(m), jobsIn)}${stat('Spent (expenses and bills paid)',spent,spentParts(spent))}</div>
+    return `<div class="stats">${stat('Received from clients',[...got, ...jobsIn],[['Paid jobs', jobsIn], ['Retainers', got.filter(x=>x.auto)], ['Other payments', got.filter(x=>!x.auto)]])}${stat('Spent (expenses and bills paid)',spent,spentParts(spent))}</div>
     <div class="stats one">${stat('Net: received and jobs paid, minus bills and spending',net)}</div>
     ${(() => { const ms = Array.from({length:6}, (_,i) => addMonths(m, i-5)); return flowChart(ms.map(x => ({label:monthName(x).slice(0,3), name:monthName(x), test:d => d.slice(0,7)===x})), ms[0]+'-01', addDays(addMonths(m,1)+'-01', -1), 'Money in and out, last 6 months') })()}
     <div class="head"><h2>Open balances</h2></div>
@@ -859,8 +859,8 @@ const VIEWS = {
     return `<section class="now idea"><div class="nowtop"><span class="live">Try today</span></div><h2>${esc(idea())}</h2>
       <div class="btns"><button class="main" data-idea>Add to tasks</button><button class="ghostw" data-another>Another one</button></div></section>
     <div class="head"><h2>Daily checks for ${esc(rel(day))}</h2><button class="pill" data-add="habit">${ic('plus',16)}Add habit</button></div>
-    <p class="hint">Forgot to tick a day? Tap any of the last 7 dots. One missed day in a row will not break your streak.</p>
-    ${catchUp()}${allHabits() || `<div class="empty"><p>No habits yet.</p><button class="main" data-starter>Add default habits</button></div>`}
+    <p class="hint">Missed ticking yesterday? Tap yesterday's dot. It counts, but shows as a hollow dot so it is clear it was ticked late. Older days are locked. One missed day in a row will not break your streak.</p>
+    ${lockNote()}${allHabits() || `<div class="empty"><p>No habits yet.</p><button class="main" data-starter>Add default habits</button></div>`}
     ${habitHeat()}
     ${section('learn')}`;
   },
@@ -1106,8 +1106,7 @@ app.addEventListener('click', e => {
   if('idea' in d){ save({id:'idea-'+today()+'-'+skip, kind:'task', title:idea(), priority:'Low', date:today()}); toast('Added to today\'s tasks.') }
   if('starter' in d) saveMany(DEFAULTS);
   if(d.finish) setDone(get(d.finish), true);
-  if(d.hd){ const [id, dd] = d.hd.split('|'), h = get(id); if(h && dd<=today()){ const s = new Set(h.days||[]); s.has(dd) ? s.delete(dd) : s.add(dd); save({...h, days:[...s]}) } }
-  if('catchOff' in d){ try { localStorage.setItem(CU, JSON.stringify(prev(today()))) } catch {} render() }
+  if(d.hd){ const [id, dd] = d.hd.split('|'), h = get(id); if(h) tickHabit(h, dd, !(h.days||[]).includes(dd)) }
   if(d.gotpaid){ const o = get(d.gotpaid); if(o) o.kind==='task' ? markPaid(o) : setStatus(o, 'Received') }
   if(d.up) move(d.up,-1);
   if(d.down) move(d.down,1);
@@ -1157,8 +1156,7 @@ app.addEventListener('change', e => {
   if(d.quiet!==undefined){ const q = remCfg().quiet.slice(); q[+d.quiet] = t.value || q[+d.quiet]; saveRem({quiet:q}) }
   if(d.lockAfter!==undefined && lockCfg){ saveLock({...lockCfg, after:+t.value}); toast('Saved.') }
   if(d.tick) saveDay(blocks().map(x=>x.id===d.tick?{...x,done:t.checked}:x));
-  if(d.habit){const h=get(d.habit); save({...h, days: t.checked ? [...new Set([...(h.days||[]),day])] : (h.days||[]).filter(x=>x!==day)})}
-  if(d.hy){ const h = get(d.hy), y = prev(today()); if(h && t.checked) save({...h, days:[...new Set([...(h.days||[]), y])]}) }
+  if(d.habit){ const h = get(d.habit); if(h) tickHabit(h, day, t.checked) }
   if(d.gcheck){
     const [id, key] = d.gcheck.split('|'), g = get(id); if(!g) return;
     const paid = {...(g.paid||{})};
