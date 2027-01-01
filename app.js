@@ -676,26 +676,23 @@ function row(o, tag=''){
 
 const rank = t => ({Urgent:0,Low:2}[t.priority] ?? 1);
 const sortTasks = l => l.sort((a,b)=>rank(a)-rank(b) || (a.order??1e15)-(b.order??1e15) || (a.date||'').localeCompare(b.date||''));
-// A pending revision is a task too: it shows here until you tick it (which marks it Sent). Today lists every pending one; other days list the ones due then.
-const dayTasks = () => sortTasks([...of('task'), ...of('revision')].filter(t => t.kind==='revision'
-  ? (isDone(t) ? t.doneOn===day || t.date===day : day===today() || t.date===day)
-  : t.date===day || (day===today() && ((!t.done && t.date<day) || t.doneOn===day))));
+const dayTasks = () => sortTasks(of('task').filter(t => t.date===day || (day===today() && ((!t.done && t.date<day) || t.doneOn===day))));
 function taskRow(t, mv){
-  const fin = isDone(t), rev = t.kind==='revision', late = !fin && t.date<today();
-  const chips = (rev ? chip('Revision','hi') + (get(t.client) ? chip(esc(get(t.client).title)) : '') : '') + (t.priority==='Urgent' && !fin ? chip(ic('alert',12)+'Urgent','bad') : '')
+  const late = !t.done && t.date<today();
+  const chips = (t.priority==='Urgent' && !t.done ? chip(ic('alert',12)+'Urgent','bad') : '')
     + (late ? chip(ic('alert',12)+'Planned '+esc(fmtDate(t.date)),'bad') : '')
     + (t.moved ? chip('Moved '+t.moved+'×','hi') : '')
-    + (t.time && !fin ? chip(fmtTime(t.time)) : '') + payChip(t)
-    + (fin ? '' : `<button class="pill sm" data-later="${t.id}">Tomorrow ${ic('arrow',14)}</button>`);
-  return `<div class="row ${fin?'done':''} ${late||t.priority==='Urgent'&&!fin?'late':''}">
-  ${chk(`data-check="${t.id}"`, fin, (rev ? 'Sent: ' : 'Done: ')+t.title)}
+    + (t.time && !t.done ? chip(fmtTime(t.time)) : '') + payChip(t)
+    + (t.done ? '' : `<button class="pill sm" data-later="${t.id}">Tomorrow ${ic('arrow',14)}</button>`);
+  return `<div class="row ${t.done?'done':''} ${late||t.priority==='Urgent'&&!t.done?'late':''}">
+  ${chk(`data-check="${t.id}"`, t.done, 'Done: '+t.title)}
   <div class="t"><span class="ttl">${esc(t.title)}</span><small class="meta">${chips}</small></div>
-  ${mv&&!fin?`<span class="mv"><button class="icon" data-up="${t.id}" aria-label="Move up" ${mv.up?'':'disabled'}>${ic('up',18)}</button><button class="icon" data-down="${t.id}" aria-label="Move down" ${mv.down?'':'disabled'}>${ic('down',18)}</button></span>`:''}
+  ${mv&&!t.done?`<span class="mv"><button class="icon" data-up="${t.id}" aria-label="Move up" ${mv.up?'':'disabled'}>${ic('up',18)}</button><button class="icon" data-down="${t.id}" aria-label="Move down" ${mv.down?'':'disabled'}>${ic('down',18)}</button></span>`:''}
   <button class="icon" data-edit="${t.id}" aria-label="Edit ${esc(t.title)}">${ic('edit')}</button></div>`;
 }
 function taskList(){
-  const l = dayTasks(), open = l.filter(t=>!isDone(t)), old = open.filter(t=>t.date<today());
-  const mv = t => { const i = open.indexOf(t); return isDone(t) ? null : {up: i>0 && rank(open[i-1])===rank(t), down: i<open.length-1 && rank(open[i+1])===rank(t)} };
+  const l = dayTasks(), open = l.filter(t=>!t.done), old = open.filter(t=>t.date<today());
+  const mv = t => { const i = open.indexOf(t); return t.done ? null : {up: i>0 && rank(open[i-1])===rank(t), down: i<open.length-1 && rank(open[i+1])===rank(t)} };
   return `<form id="quick" class="quick"><input name="title" placeholder="Add a task…" aria-label="New task" autocomplete="off" required>
     <select name="pay" aria-label="Is this paid work?">${PAYS.map(([v,l])=>`<option value="${v}">${esc(v ? l : 'No payment')}</option>`).join('')}</select>
     <button class="main" value="Normal">Add</button><button class="warn" value="Urgent">Urgent</button></form>
@@ -704,7 +701,7 @@ function taskList(){
     <div class="list">${l.map(t=>taskRow(t,mv(t))).join('') || '<div class="empty">No tasks for this day. Type one and press Add.</div>'}</div>`;
 }
 function move(id, step){
-  const l = dayTasks().filter(t=>!isDone(t)), i = l.findIndex(t=>t.id===id), j = i+step;
+  const l = dayTasks().filter(t=>!t.done), i = l.findIndex(t=>t.id===id), j = i+step;
   if(i<0 || !l[j] || rank(l[i])!==rank(l[j])) return;
   [l[i],l[j]] = [l[j],l[i]];
   saveMany(l.map((t,n)=>({...t,order:n})));
@@ -724,7 +721,7 @@ function section(kind, list=of(kind), title=KINDS[kind].title){
 function nowCard(){
   if(day!==today()) return '';
   const n = nowMin(), b = blocks().find(x=>!x.done && inBlock(x,n));
-  const all = dayTasks(), t = all.find(t=>!isDone(t));
+  const all = dayTasks(), t = all.find(t=>!t.done);
   return `<section class="now" aria-label="Right now"><div class="nowtop"><span class="live">Now</span><small>${b?esc(b.title)+' · until '+fmtTime(b.end):'Free time'}</small></div>
     <h2>${t?esc(t.title):all.length?'All tasks done':'Nothing planned yet'}</h2>
     ${t?`<button class="main" data-finish="${t.id}">${ic('check',18)}Done</button>`:`<p>${all.length?'Nothing left on your list. Enjoy the rest of your day.':'Add your first task below and it shows up here.'}</p>`}</section>`;
@@ -863,6 +860,7 @@ const VIEWS = {
       <div class="t"><span class="ttl">${esc(x.title)}</span><small class="meta">${live?chip('Now','hi'):''}<span>${fmtTime(x.start)} to ${fmtTime(x.end)}</span></small></div>
       <button class="icon" data-block="${x.id}" aria-label="Edit ${esc(x.title)}">${ic('edit')}</button></div>`}).join('') || '<div class="empty">Set up your Routine tab once, and it appears here every day.</div>'}</div>
     ${lockNote()}${allHabits()}
+    ${section('revision', of('revision').filter(r=>r.status!=='Sent'), 'Pending revisions')}
     ${section('bill', of('bill').filter(x=>x.status!=='Paid' && x.date<=end), 'Due to pay')}`;
   },
   Work(){ return review() + section('revision') + section('task') },
@@ -916,7 +914,7 @@ const SUB = {Reports:'', Work:'Review, revisions and tasks', Clients:'', Money:'
 const ring = (a,b) => `<div class="ring" role="img" aria-label="${a} of ${b} tasks done"><svg viewBox="0 0 36 36"><circle class="rt" cx="18" cy="18" r="15.9" pathLength="100"/>${a?`<circle class="rf" cx="18" cy="18" r="15.9" pathLength="100" stroke-dasharray="${Math.round(a/b*100)} 100"/>`:''}</svg><b>${a}/${b}</b></div>`;
 function header(){
   if(tab==='Today'){
-    const d = new Date(day+'T12:00'), l = dayTasks(), a = l.filter(isDone).length;
+    const d = new Date(day+'T12:00'), l = dayTasks(), a = l.filter(t=>t.done).length;
     return `<header class="top"><div><p class="eyebrow">${day===today()?hello():rel(day)}</p>
       <h1>${d.toLocaleDateString(undefined,{weekday:'long'})} <span>${d.toLocaleDateString(undefined,{day:'numeric',month:'long'})}</span></h1></div>${l.length?ring(a,l.length):''}</header>`;
   }
@@ -1135,13 +1133,13 @@ app.addEventListener('click', e => {
   if('another' in d){skip++; render()}
   if('idea' in d){ save({id:'idea-'+today()+'-'+skip, kind:'task', title:idea(), priority:'Low', date:today()}); toast('Added to today\'s tasks.') }
   if('starter' in d) saveMany(DEFAULTS);
-  if(d.finish){ const o = get(d.finish); o.kind==='task' ? setDone(o, true) : setStatus(o, DONE[o.kind][0]) }
+  if(d.finish) setDone(get(d.finish), true);
   if(d.hd){ const [id, dd] = d.hd.split('|'), h = get(id); if(h) tickHabit(h, dd, !(h.days||[]).includes(dd)) }
   if(d.gotpaid){ const o = get(d.gotpaid); if(o) o.kind==='task' ? markPaid(o) : setStatus(o, 'Received') }
   if(d.up) move(d.up,-1);
   if(d.down) move(d.down,1);
   if(d.later){const t=get(d.later); save({...t, date:addDays(t.date>today()?t.date:today(),1), moved:(t.moved||0)+1, order:null})}
-  if('pull' in d) saveMany([...of('task').filter(t=>!t.done && t.date<today()), ...of('revision').filter(t=>!isDone(t) && t.date<today())].map(t=>({...t,date:today(),moved:(t.moved||0)+1})));
+  if('pull' in d) saveMany(of('task').filter(t=>!t.done && t.date<today()).map(t=>({...t,date:today(),moved:(t.moved||0)+1})));
   if('shift' in d) shift();
   if(d.add){
     const k = KINDS[d.add], o = {id:uid(), kind:d.add};
