@@ -348,7 +348,28 @@ function dueByStage(list){
   }
   return [...groups.values()].sort((a,b) => (a.rank<0 ? 99 : a.rank) - (b.rank<0 ? 99 : b.rank) || a.label.localeCompare(b.label));
 }
-const stageMoney = (list, test) => list.filter(t => t.pay==='stages').flatMap(t => stagesOf(t).filter(x => x.got && test(x.on || t.paidOn || '')).map(x => ({currency:t.bcur || 'PKR', amount:x.amt})));
+// An upfront is money that arrived before the job was paid off: it counts on the day it came in (upfrontOn), in the budget's currency.
+// Once the job is paid in full, only the rest counts on the paid day. (Jobs paid in full before the day was recorded keep counting whole.)
+function upfrontPart(t){
+  if(t.pay!=='upfront' && !(t.pay==='paid' && t.upfrontOn)) return null;
+  const up = +t.upfront || 0; if(!(up > 0)) return null;
+  const b = t.bcur || 'PKR', v = toCur(up, t.ucur || 'PKR', b, +t.rate || liveRate()); if(v===null) return null;
+  return {currency:b, amount: round2(t.pay==='paid' ? Math.min(v, +t.budget || 0) : v), d: t.upfrontOn || t.date || ''};
+}
+// Every amount that actually arrived from paid jobs, with the day it came in: upfronts, received stages and jobs paid in full.
+// Reports, the Money tab and the charts all add this up, so they can never disagree.
+function jobIn(list){
+  const out = [], add = (d, currency, amount) => { if(d && amount > 0) out.push({d, currency, amount}) };
+  for(const t of list){
+    if(t.pay==='stages') stagesOf(t).filter(x => x.got).forEach(x => add(x.on || t.paidOn || '', t.bcur || 'PKR', x.amt));
+    else if(t.pay==='paid' || t.pay==='upfront'){
+      const u = upfrontPart(t), p = payInfo(t);
+      if(u) add(u.d, u.currency, u.amount);
+      if(t.pay==='paid') add(t.paidOn || '', p.b, round2(p.budget - (u ? u.amount : 0)));
+    }
+  }
+  return out;
+}
 function waitingLine(t){   // "Waiting: On delivery PKR 20,000 · On full acceptance PKR 30,000"
   if(t.pay!=='stages') return '';
   const p = payInfo(t), w = p ? p.stages.filter(x => !x.got && x.amt > 0) : [];
@@ -380,7 +401,8 @@ function ensureRetainers(){
   }
   if(out.length) saveMany(out);
 }
-const normPay = o => o.kind!=='task' ? o : {...o, paidOn: settled(o) ? (o.paidOn || (o.pay==='stages' ? stagesOf(o).map(x => x.on || '').sort().pop() : '') || today()) : ''};
+const normPay = o => o.kind!=='task' ? o : {...o, paidOn: settled(o) ? (o.paidOn || (o.pay==='stages' ? stagesOf(o).map(x => x.on || '').sort().pop() : '') || today()) : '',
+  upfrontOn: o.pay==='upfront' && +o.upfront > 0 ? (o.upfrontOn || today()) : o.pay==='paid' ? (o.upfrontOn || '') : ''};   // the day the upfront came in
 function paySummary(v){
   const p = payInfo(v); if(!p) return '';
   const row = (k, val, cls='') => `<div class="${cls}"><span>${k}</span><b>${val}</b></div>`;
@@ -437,8 +459,7 @@ addEventListener('keydown', e => { if(e.key==='Escape') hideTip() });
 function moneyEvents(){
   const T = of('task'), ev = [];
   of('payment').filter(x => x.status==='Received').forEach(x => ev.push({d:x.doneOn||x.date||'', c:x.currency||'PKR', a:+x.amount||0}));
-  T.filter(t => t.pay==='paid').forEach(t => { const p = payInfo(t); ev.push({d:t.paidOn||'', c:p.b, a:p.budget}) });
-  T.filter(t => t.pay==='stages').forEach(t => stagesOf(t).filter(x => x.got).forEach(x => ev.push({d:x.on||t.paidOn||'', c:t.bcur||'PKR', a:x.amt})));
+  jobIn(T).forEach(x => ev.push({d:x.d, c:x.currency, a:x.amount}));
   of('bill').filter(x => x.status==='Paid').forEach(x => ev.push({d:x.doneOn||x.date||'', c:x.currency||'PKR', a:-(+x.amount||0)}));
   of('expense').forEach(x => ev.push({d:x.date||'', c:x.currency||'PKR', a:-(+x.amount||0)}));
   return ev.filter(e => e.d && e.a);
@@ -791,10 +812,10 @@ function reportView(){
   const hs = habitStats(P), hGot = hs.reduce((s,x)=>s+x.got,0), hPoss = hs.reduce((s,x)=>s+x.poss,0), hLate = hs.reduce((s,x)=>s+x.late,0);
   const dayItems = of('day').filter(x => inP(x.id.slice(4))), bl = dayItems.flatMap(x => x.blocks||[]);
   const got = of('payment').filter(x => x.status==='Received' && inP(x.doneOn||x.date));
-  const jobsPaid = T.filter(t => t.pay==='paid' && inP(t.paidOn)), stagesIn = stageMoney(T, inP);
+  const jobsRecv = jobIn(T).filter(x => inP(x.d));
   const bills = of('bill').filter(x => x.status==='Paid' && inP(x.doneOn||x.date)), exp = of('expense').filter(x => inP(x.date));
-  const spent = withBills(exp, bills), jobsRecv = [...jobAmounts(jobsPaid,'budget'), ...stagesIn];
-  const net = [...got, ...jobAmounts(jobsPaid,'budget'), ...stagesIn, ...[...bills, ...exp].map(x=>({...x, amount:-x.amount}))];
+  const spent = withBills(exp, bills);
+  const net = [...got, ...jobsRecv, ...[...bills, ...exp].map(x=>({...x, amount:-x.amount}))];
   const pc = (a,b) => b ? Math.round(a/b*100)+'%' : 'none';
   const tile = (l,v,s='') => `<div class="stat"><span>${l}</span><strong>${v}</strong>${s?`<small>${s}</small>`:''}</div>`;
   const sent = of('revision').filter(r => r.status==='Sent' && inP(r.doneOn||r.date)).length;
@@ -840,7 +861,7 @@ const VIEWS = {
     const m = month, inM = x => (x.doneOn||x.date||'').startsWith(m);
     const got = of('payment').filter(x=>x.status==='Received' && inM(x)), paid = of('bill').filter(x=>x.status==='Paid' && inM(x));
     const exp = of('expense').filter(x=>x.date?.startsWith(m));
-    const jobsIn = [...jobAmounts(of('task').filter(t=>t.pay==='paid' && (t.paidOn||'').startsWith(m)), 'budget'), ...stageMoney(of('task'), d => d.startsWith(m))];
+    const jobsIn = jobIn(of('task')).filter(x => x.d.startsWith(m));
     const spent = withBills(exp, paid);
     const net = [...got, ...jobsIn, ...[...paid, ...exp].map(x=>({...x,amount:-x.amount}))];
     const open = of('task').filter(t=>t.pay && t.pay!=='retainer' && !settled(t)), due = dueByStage(open);
