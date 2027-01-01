@@ -398,13 +398,18 @@ function payChip(t){
 // so two devices creating it at once end up with one copy. A copy you delete is never brought back.
 const retainerClients = () => of('client').filter(c => +c.retainer > 0 && c.status!=='Finished');
 function ensureRetainers(){
-  const m = today().slice(0,7), [y, mo] = m.split('-').map(Number), last = new Date(y, mo, 0).getDate(), out = [];
+  const m = today().slice(0,7), out = [];
   for(const c of retainerClients()){
-    const id = `ret-${c.id}-${m}`, ex = get(id), amount = +c.retainer, currency = c.rcur || 'PKR';
-    const date = `${m}-${String(Math.min(Math.max(Math.round(+c.rday) || 1, 1), last)).padStart(2,'0')}`;
-    if(ex){ if(ex.auto && ex.status==='Pending' && (+ex.amount!==amount || ex.currency!==currency || ex.date!==date || ex.client!==c.id)) out.push({...ex, amount, currency, date}); continue }
-    if(tomb.some(t => t.id===id)) continue;
-    out.push({id, kind:'payment', auto:true, title:'Monthly retainer · '+monthName(m), client:c.id, amount, currency, date, status:'Pending'});
+    const amount = +c.retainer, currency = c.rcur || 'PKR', mine = of('payment').filter(x => x.auto && x.id.startsWith(`ret-${c.id}-`)).map(x => x.id.slice(-7)).sort();
+    // from the first retainer month we know of (at most 24 months back) up to this month, so a month you never opened the app is filled in
+    let first = mine[0] || m; if(first < addMonths(m, -24)) first = addMonths(m, -24);
+    for(let k = first; k <= m; k = addMonths(k, 1)){
+      const [y, mo] = k.split('-').map(Number), last = new Date(y, mo, 0).getDate(), id = `ret-${c.id}-${k}`, ex = get(id);
+      const date = `${k}-${String(Math.min(Math.max(Math.round(+c.rday) || 1, 1), last)).padStart(2,'0')}`;
+      if(ex){ if(k===m && ex.auto && ex.status==='Pending' && (+ex.amount!==amount || ex.currency!==currency || ex.date!==date || ex.client!==c.id)) out.push({...ex, amount, currency, date}); continue }
+      if(tomb.some(t => t.id===id)) continue;
+      out.push({id, kind:'payment', auto:true, title:'Monthly retainer · '+monthName(k), client:c.id, amount, currency, date, status:'Pending'});
+    }
   }
   if(out.length) saveMany(out);
 }
@@ -471,23 +476,19 @@ function moneyEvents(){
   of('expense').forEach(x => ev.push({d:x.date||'', c:x.currency||'PKR', a:-(+x.amount||0)}));
   return ev.filter(e => e.d && e.a).map(e => { const p = toPKR({currency:e.c, amount:e.a, rate:e.rate}); return {d:e.d, c:p.currency, a:p.amount} });
 }
-let flowCur = '';
-// Money in and out per day or month, in PKR (a currency with no known rate gets its own button).
+// Money in and out per day or month, all in PKR.
 function flowChart(bk, from, to, title){
-  const ev = moneyEvents().filter(e => e.d >= from && e.d <= to), tot = {};
-  ev.forEach(e => tot[e.c] = (tot[e.c]||0) + Math.abs(e.a));
-  const curs = Object.keys(tot).sort((a,b) => tot[b]-tot[a]);
-  if(!curs.length) return `<div class="card chart"><h3>${esc(title)}</h3><p class="hint">No money moved in this period.</p></div>`;
-  const c = curs.includes(flowCur) ? flowCur : curs[0];
+  const all = moneyEvents().filter(e => e.d >= from && e.d <= to), ev = all.filter(e => e.c==='PKR'), skipped = all.length - ev.length;
+  if(!ev.length) return `<div class="card chart"><h3>${esc(title)}</h3><p class="hint">${all.length ? 'Waiting for the PKR rate to load. Connect to the internet once.' : 'No money moved in this period.'}</p></div>`;
+  const c = 'PKR';
   const rows = bk.map(b => { const e = ev.filter(x => x.c===c && b.test(x.d)); return {b, i:round2(e.filter(x => x.a>0).reduce((a,x) => a+x.a, 0)), o:round2(-e.filter(x => x.a<0).reduce((a,x) => a+x.a, 0))} });
   const max = Math.max(1, ...rows.flatMap(r => [r.i, r.o])), many = bk.length > 12, sum = k => rows.reduce((a,r) => a + r[k], 0);
   const f = v => money(v, c);
   return `<div class="card chart"><h3>${esc(title)}</h3>
-    ${curs.length > 1 ? `<div class="seg sm" role="group" aria-label="Currency">${curs.map(x => `<button data-cur="${esc(x)}" class="${x===c?'on':''}" aria-pressed="${x===c}">${esc(x)}</button>`).join('')}</div>` : ''}
     <div class="legend"><span><i class="k s1"></i>Money in ${f(sum('i'))}</span><span><i class="k s2"></i>Money out ${f(sum('o'))}</span></div>
     <div class="bars flow ${many?'dense':''}" role="img" aria-label="${esc(`Money in and out in ${c}: ` + rows.filter(r => r.i||r.o).map(r => `${r.b.name} in ${r.i}, out ${r.o}`).join('; '))}">${rows.map(r =>
       `<div class="bcol" ${tip(r.b.name, [['Money in', f(r.i), 's1'], ['Money out', f(r.o), 's2'], ['Net', (r.i>=r.o?'':'−') + f(Math.abs(r.i-r.o))]])}><div class="pair"><i class="s1" data-h="${(r.i/max*100).toFixed(1)}"></i><i class="s2" data-h="${(r.o/max*100).toFixed(1)}"></i></div><span>${r.b.label}</span></div>`).join('')}</div>
-    <p class="axis">Tallest bar ${f(max)}. Hover or tap a bar for the exact figures.</p>
+    <p class="axis">All in PKR, dollars at the live rate. Tallest bar ${f(max)}. Hover or tap a bar for the exact figures.${skipped ? ` ${skipped} amount${skipped===1?'':'s'} in other currencies ${skipped===1?'is':'are'} not shown.` : ''}</p>
     <details class="fold"><summary>Show as a table</summary><table class="tbl"><thead><tr><th>${rep.range==='year'||bk.length<=12?'Month':'Day'}</th><th>In</th><th>Out</th></tr></thead><tbody>${rows.filter(r => r.i||r.o).map(r => `<tr><td>${esc(r.b.name)}</td><td>${f(r.i)}</td><td>${f(r.o)}</td></tr>`).join('')}</tbody></table></details></div>`;
 }
 // Project deadlines: one stacked bar says how many are late / this week / later, then the projects are listed by urgency, soonest first.
@@ -1128,7 +1129,6 @@ app.addEventListener('click', e => {
   if('today' in d){day=today(); render()}
   if(d.month){month=addMonths(month,+d.month); render()}
   if(d.range){rep.range=d.range; rep.off=0; render()}
-  if(d.cur){flowCur=d.cur; render()}
   if(d.rep){rep.off=Math.min(0, rep.off+ +d.rep); render()}
   if('another' in d){skip++; render()}
   if('idea' in d){ save({id:'idea-'+today()+'-'+skip, kind:'task', title:idea(), priority:'Low', date:today()}); toast('Added to today\'s tasks.') }
@@ -1459,7 +1459,7 @@ tickReminders(); setInterval(tickReminders, 20000);
 if(locked && lockCfg.cred) setTimeout(unlockBio, 400);
 if(window.PublicKeyCredential?.isUserVerifyingPlatformAuthenticatorAvailable) PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable().then(v => { bioOK = v; softRender() }).catch(()=>{});
 initSync();
-ensureRate();   // keeps the PKR/USD rate fresh when online
+ensureRate().then(r => { if(r && !dlg.open) softRender() });   // keeps the PKR/USD rate fresh when online, and redraws the totals once it is known
 navigator.storage?.persist?.();   // ask the browser not to clear this data when space runs low
 
 addEventListener('storage', e => { if((e.key===KEY || e.key===META) && !dlg.open){ loadState(); render() } });   // another tab changed it
