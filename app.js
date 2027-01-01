@@ -300,6 +300,12 @@ async function ensureRate(force){
   return rate;   // offline or both sources down: keep the last known rate
 }
 const toCur = (v, from, to, r) => from===to ? v : !r ? null : from==='USD' ? v*r : v/r;
+// Every total is added up in PKR: dollars are converted at the rate saved on the job, or else the live rate.
+// A currency with no known rate (CAD, AED ...) is left as it is rather than guessed.
+const toPKR = x => { const c = x.currency || 'PKR'; if(c==='PKR') return x.currency ? x : {...x, currency:'PKR'};
+  const r = +x.rate || liveRate(); return c==='USD' && r ? {...x, currency:'PKR', amount:round2((+x.amount||0)*r)} : x };
+const allPKR = list => list.map(toPKR);
+const rateNote = () => liveRate() ? `<p class="note">Totals are in PKR. Dollar amounts are converted at 1 USD = PKR ${round2(liveRate()).toLocaleString()} (the live rate, or the rate saved on the job).</p>` : '';
 const money = (v, c) => nb(`${c} ${(+v||0).toLocaleString(undefined,{maximumFractionDigits: c==='USD' ? 2 : 0})}`);
 const round2 = n => Math.round(n*100)/100;
 
@@ -359,13 +365,14 @@ function upfrontPart(t){
 // Every amount that actually arrived from paid jobs, with the day it came in: upfronts, received stages and jobs paid in full.
 // Reports, the Money tab and the charts all add this up, so they can never disagree.
 function jobIn(list){
-  const out = [], add = (d, currency, amount) => { if(d && amount > 0) out.push({d, currency, amount}) };
+  const out = [], add = (d, currency, amount, rate) => { if(d && amount > 0) out.push({d, currency, amount, rate: +rate || 0}) };
   for(const t of list){
-    if(t.pay==='stages') stagesOf(t).filter(x => x.got).forEach(x => add(x.on || t.paidOn || '', t.bcur || 'PKR', x.amt));
+    const when = t.paidOn || t.doneOn || t.date || '';   // jobs saved by an older version may have no paid day
+    if(t.pay==='stages') stagesOf(t).filter(x => x.got).forEach(x => add(x.on || when, t.bcur || 'PKR', x.amt, t.rate));
     else if(t.pay==='paid' || t.pay==='upfront'){
       const u = upfrontPart(t), p = payInfo(t);
-      if(u) add(u.d, u.currency, u.amount);
-      if(t.pay==='paid') add(t.paidOn || '', p.b, round2(p.budget - (u ? u.amount : 0)));
+      if(u) add(u.d, u.currency, u.amount, t.rate);
+      if(t.pay==='paid') add(when, p.b, round2(p.budget - (u ? u.amount : 0)), t.rate);
     }
   }
   return out;
@@ -459,13 +466,13 @@ addEventListener('keydown', e => { if(e.key==='Escape') hideTip() });
 function moneyEvents(){
   const T = of('task'), ev = [];
   of('payment').filter(x => x.status==='Received').forEach(x => ev.push({d:x.doneOn||x.date||'', c:x.currency||'PKR', a:+x.amount||0}));
-  jobIn(T).forEach(x => ev.push({d:x.d, c:x.currency, a:x.amount}));
+  jobIn(T).forEach(x => ev.push({d:x.d, c:x.currency, a:x.amount, rate:x.rate}));
   of('bill').filter(x => x.status==='Paid').forEach(x => ev.push({d:x.doneOn||x.date||'', c:x.currency||'PKR', a:-(+x.amount||0)}));
   of('expense').forEach(x => ev.push({d:x.date||'', c:x.currency||'PKR', a:-(+x.amount||0)}));
-  return ev.filter(e => e.d && e.a);
+  return ev.filter(e => e.d && e.a).map(e => { const p = toPKR({currency:e.c, amount:e.a, rate:e.rate}); return {d:e.d, c:p.currency, a:p.amount} });
 }
 let flowCur = '';
-// Money in and out per day or month, in one currency at a time (they are never added together).
+// Money in and out per day or month, in PKR (a currency with no known rate gets its own button).
 function flowChart(bk, from, to, title){
   const ev = moneyEvents().filter(e => e.d >= from && e.d <= to), tot = {};
   ev.forEach(e => tot[e.c] = (tot[e.c]||0) + Math.abs(e.a));
@@ -546,9 +553,9 @@ function shift(){
 }
 
 /* ---------- rows ---------- */
-const sums = list => tally(list).map(([c,v])=>c+' '+v.toLocaleString()).join(', ');
+const sums = list => tally(allPKR(list)).map(([c,v])=>c+' '+v.toLocaleString()).join(', ');
 function tally(list){ const t={}; list.forEach(x=>t[x.currency||'']=(t[x.currency||'']||0)+(+x.amount||0)); return Object.entries(t) }
-const stat = (label, list, parts) => `<div class="stat" ${parts ? tip(label, parts.map(([k, l]) => [k, sums(l) || 'None'])) : ''}><span>${label}</span>${tally(list).map(([c,v])=>`<strong class="${v<0?'neg':''}">${esc(c)} ${v.toLocaleString()}</strong>`).join('') || '<strong>0</strong>'}</div>`;
+const stat = (label, list, parts) => `<div class="stat" ${parts ? tip(label, parts.map(([k, l]) => [k, sums(l) || 'None'])) : ''}><span>${label}</span>${tally(allPKR(list)).map(([c,v])=>`<strong class="${v<0?'neg':''}">${esc(c)} ${v.toLocaleString()}</strong>`).join('') || '<strong>0</strong>'}</div>`;
 const jobAmounts = (list, k) => list.map(t => { const p = payInfo(t); return {currency:p.b, amount: round2(p[k] ?? p.budget)} });
 // Everything a client owes or has paid, in one list: paid jobs, monthly retainers and one-off payments, each tagged.
 function clientMoney(m){
@@ -833,7 +840,7 @@ function reportView(){
   <div class="stats">${stat('Received from clients', [...got, ...jobsRecv], [['Paid jobs', jobsRecv], ['Retainers', got.filter(x=>x.auto)], ['Other payments', got.filter(x=>!x.auto)]])}${stat('Spent (expenses and bills paid)', spent, spentParts(spent))}</div>
   <div class="stats one">${stat('Net: received and jobs paid, minus bills and spending', net)}</div>
   ${spendCard(spent, 'Where the money went')}
-  <p class="note">Weeks run Monday to Sunday. Habit percentages count from the day each habit was added.</p>`;
+  ${rateNote()}<p class="note">Weeks run Monday to Sunday. Habit percentages count from the day each habit was added.</p>`;
 }
 
 /* ---------- tabs ---------- */
@@ -866,7 +873,7 @@ const VIEWS = {
     const net = [...got, ...jobsIn, ...[...paid, ...exp].map(x=>({...x,amount:-x.amount}))];
     const open = of('task').filter(t=>t.pay && t.pay!=='retainer' && !settled(t)), due = dueByStage(open);
     return `<div class="stats">${stat('Received from clients',[...got, ...jobsIn],[['Paid jobs', jobsIn], ['Retainers', got.filter(x=>x.auto)], ['Other payments', got.filter(x=>!x.auto)]])}${stat('Spent (expenses and bills paid)',spent,spentParts(spent))}</div>
-    <div class="stats one">${stat('Net: received and jobs paid, minus bills and spending',net)}</div>
+    <div class="stats one">${stat('Net: received and jobs paid, minus bills and spending',net)}</div>${rateNote()}
     ${(() => { const ms = Array.from({length:6}, (_,i) => addMonths(m, i-5)); return flowChart(ms.map(x => ({label:monthName(x).slice(0,3), name:monthName(x), test:d => d.slice(0,7)===x})), ms[0]+'-01', addDays(addMonths(m,1)+'-01', -1), 'Money in and out, last 6 months') })()}
     <div class="head"><h2>Open balances</h2></div>
     <div class="stats">${(() => { const pend = of('payment').filter(x=>x.status!=='Received'), jobsOwed = jobAmounts(open, 'left');
